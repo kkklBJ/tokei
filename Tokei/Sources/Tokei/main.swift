@@ -26,7 +26,9 @@ final class Store: ObservableObject {
 
     lazy var syncManager = SyncManager()
     let quotaHistory: QuotaHistoryStore
+    let codexOutputRate: CodexOutputRateRepository
     private let offline: Bool
+    var isOffline: Bool { offline }
     let keepAwake = KeepAwake()
     let sitReminder = SitReminder()
     var autoSyncTimer: Timer?
@@ -49,6 +51,12 @@ final class Store: ObservableObject {
 
     init(offline: Bool = false) {
         self.offline = offline
+        codexOutputRate = CodexOutputRateRepository { args in
+            guard !offline else { return nil }
+            let result = DataLoader.runScriptRaw(args: args, timeout: 30)
+            guard result.exitCode == 0, !result.timedOut else { return nil }
+            return Data(result.stdout.utf8)
+        }
         quotaHistory = offline ? QuotaHistoryStore(
             fileURL: FileManager.default.temporaryDirectory
                 .appendingPathComponent("tokei-shot-\(UUID().uuidString)/quota_history.json")
@@ -207,6 +215,10 @@ final class Store: ObservableObject {
                 ? nil : claudeQuotaSource.claude.qf.map { 100 - $0 },
             codexWeekRemaining: usage.codex.pw_stale == true
                 ? nil : usage.codex.pw.map { 100 - $0 },
+            claudeWeekResetAt: claudeQuotaSource.claude.q7_reset,
+            codexWeekResetAt: usage.codex.rw,
+            claudeReadingAt: claudeQuotaSource.claude.q_updated,
+            codexReadingAt: usage.codex.q_updated,
             claudeModelTotals: claudeModels,
             codexModelTotals: codexModels
         ))

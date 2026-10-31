@@ -14,6 +14,10 @@ struct QuotaHistoryPoint: Codable, Equatable, Identifiable {
     var claudeWeekRemaining: Double?
     var claudeFableWeekRemaining: Double?
     var codexWeekRemaining: Double?
+    var claudeWeekResetAt: Int?
+    var codexWeekResetAt: Int?
+    var claudeReadingAt: Int?
+    var codexReadingAt: Int?
     var claudeActivity: [QuotaModelActivity] = []
     var codexActivity: [QuotaModelActivity] = []
 
@@ -25,6 +29,10 @@ struct QuotaCapture {
     var claudeWeekRemaining: Double?
     var claudeFableWeekRemaining: Double?
     var codexWeekRemaining: Double?
+    var claudeWeekResetAt: Int?
+    var codexWeekResetAt: Int?
+    var claudeReadingAt: Int?
+    var codexReadingAt: Int?
     var claudeModelTotals: [String: Int]
     var codexModelTotals: [String: Int]
 
@@ -33,6 +41,10 @@ struct QuotaCapture {
         claudeWeekRemaining: Double? = nil,
         claudeFableWeekRemaining: Double? = nil,
         codexWeekRemaining: Double? = nil,
+        claudeWeekResetAt: Int? = nil,
+        codexWeekResetAt: Int? = nil,
+        claudeReadingAt: Int? = nil,
+        codexReadingAt: Int? = nil,
         claudeModelTotals: [String: Int] = [:],
         codexModelTotals: [String: Int] = [:]
     ) {
@@ -40,6 +52,10 @@ struct QuotaCapture {
         self.claudeWeekRemaining = claudeWeekRemaining
         self.claudeFableWeekRemaining = claudeFableWeekRemaining
         self.codexWeekRemaining = codexWeekRemaining
+        self.claudeWeekResetAt = claudeWeekResetAt
+        self.codexWeekResetAt = codexWeekResetAt
+        self.claudeReadingAt = claudeReadingAt
+        self.codexReadingAt = codexReadingAt
         self.claudeModelTotals = claudeModelTotals
         self.codexModelTotals = codexModelTotals
     }
@@ -137,6 +153,10 @@ final class QuotaHistoryStore: ObservableObject {
             claudeWeekRemaining: normalized(capture.claudeWeekRemaining),
             claudeFableWeekRemaining: normalized(capture.claudeFableWeekRemaining),
             codexWeekRemaining: normalized(capture.codexWeekRemaining),
+            claudeWeekResetAt: capture.claudeWeekResetAt,
+            codexWeekResetAt: capture.codexWeekResetAt,
+            claudeReadingAt: capture.claudeReadingAt,
+            codexReadingAt: capture.codexReadingAt,
             claudeActivity: claudeActivity,
             codexActivity: codexActivity
         )
@@ -271,6 +291,15 @@ final class QuotaHistoryStore: ObservableObject {
             incoming.claudeFableWeekRemaining ?? existing.claudeFableWeekRemaining
         merged.codexWeekRemaining =
             incoming.codexWeekRemaining ?? existing.codexWeekRemaining
+        // Keep a reading's value, observation time and cycle identity together.
+        if incoming.claudeWeekRemaining != nil {
+            merged.claudeWeekResetAt = incoming.claudeWeekResetAt
+            merged.claudeReadingAt = incoming.claudeReadingAt
+        }
+        if incoming.codexWeekRemaining != nil {
+            merged.codexWeekResetAt = incoming.codexWeekResetAt
+            merged.codexReadingAt = incoming.codexReadingAt
+        }
         merged.claudeActivity = mergeActivity(existing.claudeActivity, incoming.claudeActivity)
         merged.codexActivity = mergeActivity(existing.codexActivity, incoming.codexActivity)
         return merged

@@ -11,6 +11,15 @@ private func expect(_ condition: @autoclosure () -> Bool, _ message: String) thr
 @main
 struct PerfStatMergeCheck {
     static func main() throws {
+        let pure = PerfModelStat(tps: 100, ttft: 1, n: 1, en: 0, kn: 1)
+        let wait = PerfModelStat(tps: 50, ttft: 2, n: 1, en: 1, kn: 1)
+        let unknown = PerfModelStat(tps: 50, ttft: 2, n: 1)
+        try expect(pure.codexTimingBasis == .generation, "known generation timing")
+        try expect(wait.codexTimingBasis == .request, "known request timing includes wait")
+        try expect(unknown.codexTimingBasis == nil, "missing provenance is unknown")
+        try expect(pure.merged(with: wait).codexTimingBasis == nil, "mixed timing hides aggregate TPS")
+        try expect(pure.merged(with: unknown).codexTimingBasis == nil, "unknown peer cannot become generation timing")
+        try expect(pure.merged(with: pure).codexTimingBasis == .generation, "same basis survives merge")
         // 本机 2 个 TTFT 样本落在第 40 桶，对方 1 个落在第 70 桶：合并后中位数仍在第 40 桶
         let local = try JSONDecoder().decode(PerfStat.self, from: Data("""
         {"tps": 100.0, "ttft": 0.33, "n": 4, "o": 1000, "g": 10.0, "tn": 2, "th": {"40": 2},

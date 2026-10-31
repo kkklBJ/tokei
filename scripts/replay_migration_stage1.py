@@ -35,7 +35,7 @@ def load_usage(script, user_root, captured):
         if value.startswith('~/'):
             return str(user_root / value[2:])
         return original(value)
-    with mock.patch('os.path.expanduser', side_effect=expand):
+    with mock.patch('os.path.expanduser', side_effect=expand), mock.patch('sys.dont_write_bytecode', True):
         spec = importlib.util.spec_from_file_location('replay_' + user_root.parent.name, script)
         usage = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(usage)
@@ -50,6 +50,7 @@ def load_usage(script, user_root, captured):
     usage.datetime, usage.date = FrozenDatetime, FrozenDate
     usage.fetch_codex_live_limits = lambda: None
     usage._codex_is_custom_provider = lambda: False
+    usage._replay_expand_user = expand
     return usage
 
 
@@ -124,7 +125,22 @@ def prepare(snapshot, case, group):
         str(state/p.split(old_dsh, 1)[1]) if old_dsh in p else p: entry
         for p, entry in cache.get('deepseek_harness', {}).items()}
     (state/'cache/scan_cache.json').write_text(json.dumps(cache, separators=(',', ':')))
-    (state/'config.json').write_text(json.dumps({'auto_pricing_enabled': False}))
+    config_path = state/'config.json'
+    config = json.loads(config_path.read_text()) if config_path.exists() else {}
+    def isolated_settings(value):
+        if isinstance(value, dict):
+            return {key:isolated_settings(item) for key,item in value.items()}
+        if isinstance(value, list):
+            return [isolated_settings(item) for item in value]
+        if isinstance(value, str):
+            if value == '~': return str(home)
+            if value.startswith('~/'): return str(home/value[2:])
+            if value.startswith(str(Path.home()) + '/'):
+                return str(home/Path(value).relative_to(Path.home()))
+        return value
+    config = isolated_settings(config)
+    config['auto_pricing_enabled'] = False
+    config_path.write_text(json.dumps(config))
     return home, manifest['captured_epoch']
 
 
@@ -167,10 +183,11 @@ def run(usage):
     started = time.perf_counter()
     # Use the actual collector transaction, including pricing-cache commit and
     # ledger/cache finalization. Partial scan calls are not a full refresh.
-    if 'local_only' in inspect.signature(usage.compute).parameters:
-        result = usage.compute(local_only=True)
-    else:
-        result = usage.compute()
+    with mock.patch('os.path.expanduser', side_effect=usage._replay_expand_user):
+        if 'local_only' in inspect.signature(usage.compute).parameters:
+            result = usage.compute(local_only=True)
+        else:
+            result = usage.compute()
     tools = usage._load_ledger()['tools']
     codex = result['codex']
     deepseek = result['deepseek_harness']
@@ -208,7 +225,12 @@ def main():
     parser.add_argument('--root',type=Path,required=True)
     parser.add_argument('--group',choices=('A','B'),required=True)
     parser.add_argument('--run-id',default='')
-    args=parser.parse_args();root=args.root.resolve();snapshot=root/'backup/snapshot-T'
+    parser.add_argument('--snapshot',type=Path)
+    parser.add_argument('--candidate-script',type=Path)
+    args=parser.parse_args();root=args.root.resolve()
+    snapshot=(args.snapshot or root/'backup/snapshot-T').resolve()
+    candidate_script=(args.candidate_script or root/'worktree/usage.30s.py').resolve()
+    candidate_sha=hashlib.sha256(candidate_script.read_bytes()).hexdigest()
     experiment=root/'experiments'/args.run_id/args.group
     if experiment.exists():raise RuntimeError('Experiment already exists; preserve prior evidence and choose a new root')
     old_home,captured=prepare(snapshot,experiment/'old',args.group)
@@ -216,10 +238,12 @@ def main():
     old=load_usage(root/'baseline-source/usage.30s.py',old_home,captured)
     old_cache=old._load_scan_cache()
     mapping=freeze_prices(old,new_home,old_cache)
-    new=load_usage(root/'worktree/usage.30s.py',new_home,captured)
+    new=load_usage(candidate_script,new_home,captured)
     reports=root/'reports'/args.run_id;reports.mkdir(parents=True,exist_ok=True)
     # Enforce the isolation claim, including accidental writes from imported code.
     allowed=[experiment.resolve(),reports.resolve()]
+    code_dirs=[(root/'baseline-source').resolve(),candidate_script.parent]
+    escaped_reads=[]
     def audit(event,values):
         if event=='socket.connect':raise RuntimeError('Network forbidden in replay')
         if event=='subprocess.Popen' and not str(values[0]).endswith('/zstd'):
@@ -228,6 +252,18 @@ def main():
         if event=='open' and isinstance(values[0],(str,bytes,os.PathLike)):
             mode=values[1] or '';flags=values[2]
             if any(c in mode for c in 'wax+') or flags & (os.O_WRONLY|os.O_RDWR|os.O_CREAT|os.O_TRUNC):paths=[values[0]]
+            else:
+                p=Path(os.fsdecode(values[0])).resolve()
+                if (p.is_relative_to(Path.home())
+                        and not any(p.is_relative_to(a) for a in allowed+code_dirs)):
+                    escaped_reads.append(hashlib.sha256(str(p).encode()).hexdigest())
+                    raise RuntimeError('Read escaped frozen inputs')
+        elif event=='os.scandir' and isinstance(values[0],(str,bytes,os.PathLike)):
+            p=Path(os.fsdecode(values[0])).resolve()
+            if (p.is_relative_to(Path.home())
+                    and not any(p.is_relative_to(a) for a in allowed+code_dirs)):
+                escaped_reads.append(hashlib.sha256(str(p).encode()).hexdigest())
+                raise RuntimeError('Directory read escaped frozen inputs')
         elif event in ('os.remove','os.rmdir','os.mkdir','os.chmod','os.utime'):paths=[values[0]]
         elif event in ('os.rename','os.replace'):paths=list(values[:2])
         for path in paths:
@@ -243,13 +279,16 @@ def main():
         summary={'group':args.group,'baseline_seconds':baseline['seconds'],
                  'candidate_seconds':candidate['seconds'],'differences':differences,
                  'baseline_sha256':hashlib.sha256((root/'baseline-source/usage.30s.py').read_bytes()).hexdigest(),
-                 'candidate_sha256':hashlib.sha256((root/'worktree/usage.30s.py').read_bytes()).hexdigest(),
+                 'candidate_sha256':candidate_sha,
                  'source_manifest_sha256':hashlib.sha256((snapshot/'source-manifest.json').read_bytes()).hexdigest(),
                  'state_manifest_sha256':hashlib.sha256((snapshot/'state-manifest.json').read_bytes()).hexdigest(),
                  'coverage_incomplete_days':candidate['coverage_incomplete_days'],
+                 'escaped_read_attempts':escaped_reads,
                  'effective_price_models':len(mapping),'formal_overrides_sha256':hashlib.sha256(
                      (new_home/'.tokei/pricing_overrides.json').read_bytes()).hexdigest()}
         (reports/(args.group+'-diff.json')).write_text(json.dumps(summary,indent=2))
+        assert not escaped_reads, 'Replay attempted to read live user data; inspect hashed read evidence'
+        assert hashlib.sha256(candidate_script.read_bytes()).hexdigest()==candidate_sha, 'Script changed during replay'
     print(json.dumps({k:v for k,v in summary.items() if k!='differences'}))
     print('historical_differences',len(differences))
     if differences:

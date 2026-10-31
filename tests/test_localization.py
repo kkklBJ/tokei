@@ -32,6 +32,19 @@ CJK = re.compile(r"[一-鿿]")
 
 # 通过变量传给 L() 的 key：源码里看不到字面量，在这里登记。
 DYNAMIC_KEYS = {
+    # Quota validation keys are translated at presentation, preserving cached semantic results.
+    '同一时刻的额度读数不一致',
+    '旧记录缺少读数时间或周期',
+    '最新额度读数已过期',
+    '有效读数尚未覆盖近 6 小时',
+    '有效额度读数中断',
+    '检测到同周期额度回跳',
+    '检测到无效额度读数',
+    '检测到读数时间回退',
+    '等待有效额度读数',
+    '近 6 小时跨越额度重置',
+    '额度读数已过期或时间异常',
+
     # SyncManager.PeerLoadStage 的原始值，显示时 L(stage.rawValue)
     "配置", "读取", "时间戳", "用量结构", "面板数据", "时间范围",
     # 额度轨迹里的窗口标识，显示时 L(window)

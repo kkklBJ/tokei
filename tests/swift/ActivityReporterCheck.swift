@@ -28,6 +28,14 @@ final class MockURLProtocol: URLProtocol {
         var now = Date(timeIntervalSince1970: 1_789_862_400) // UTC midnight
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockURLProtocol.self]
+        let localSuite = "tokei.activity.local." + UUID().uuidString
+        let localDefaults = UserDefaults(suiteName: localSuite)!
+        defer { localDefaults.removePersistentDomain(forName: localSuite) }
+        _ = ActivityReporter(defaults: localDefaults, stateURL: root.appendingPathComponent("local.json"), defaultEnabled: false)
+        precondition(!localDefaults.bool(forKey: ActivityReporter.enabledKey), "local build defaults to no reporting")
+        localDefaults.set(true, forKey: ActivityReporter.enabledKey)
+        _ = ActivityReporter(defaults: localDefaults, stateURL: root.appendingPathComponent("local.json"), defaultEnabled: false)
+        precondition(localDefaults.bool(forKey: ActivityReporter.enabledKey), "explicit preference survives default registration")
         defaults.set(false, forKey: ActivityReporter.enabledKey)
         let reporter = ActivityReporter(defaults: defaults, stateURL: stateURL, configuration: config, clock: { now })
         func settle() async { try? await Task.sleep(nanoseconds: 100_000_000) }

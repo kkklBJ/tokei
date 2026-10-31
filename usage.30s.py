@@ -1606,6 +1606,8 @@ def _ledger_perf_values(left, right, subtract=False):
             stats[field] = max(value, 0)
         if "en" in a or "en" in b:
             stats["en"] = max(int(a.get("en", 0) or 0) + sign * int(b.get("en", 0) or 0), 0)
+        if "kn" in a or "kn" in b:
+            stats["kn"] = max(int(a.get("kn", 0) or 0) + sign * int(b.get("kn", 0) or 0), 0)
         stats["g"] = max(round(float(a.get("g", 0) or 0) + sign * float(b.get("g", 0) or 0), 3), 0.0)
         for key in ("th", "t"):
             hist_a, hist_b = a.get(key), b.get(key)
@@ -2132,6 +2134,8 @@ def _perf_add(perf, model, out_tokens, gen_seconds, ttft_seconds=None, *, includ
     stats["o"] += out
     stats["g"] = round(stats["g"] + gen, 3)
     stats["n"] += 1
+    if isinstance(includes_wait, bool):
+        stats["kn"] = stats.get("kn", 0) + 1
     if includes_wait:
         stats["en"] = stats.get("en", 0) + 1
     try:
@@ -2155,6 +2159,8 @@ def _perf_merge(dst, src):
         target["n"] += int(stats.get("n", 0) or 0)
         if stats.get("en"):
             target["en"] = int(target.get("en", 0) or 0) + int(stats["en"])
+        if "kn" in stats:
+            target["kn"] = int(target.get("kn", 0) or 0) + int(stats["kn"])
         for key in ("th", "t"):
             for bucket, count in (stats.get(key) or {}).items():
                 hist = target.setdefault(key, {})
@@ -2235,7 +2241,8 @@ def _perf_summary(perf, name=None):
         return {"tps": round(stats["o"] / stats["g"], 1), "ttft": _perf_ttft_median(hist),
                 "n": stats["n"], "o": stats["o"], "g": round(stats["g"], 3),
                 "tn": sum(hist.values()), "th": {str(bucket): hist[bucket] for bucket in sorted(hist)},
-                "en": min(int(stats.get("en", 0) or 0), stats["n"])}
+                "en": min(int(stats.get("en", 0) or 0), stats["n"]),
+                "kn": min(int(stats["kn"]), stats["n"]) if "kn" in stats else None}
 
     overall = one(total.get("*"))
     if not overall:
@@ -3797,7 +3804,8 @@ def _codex_add_event(days, event):
     _add_model_usage(day["models"], model, max(li - lc, 0), lo, lc, 0, lr, cost)
     if len(event) > 13 and event[13]:
         _perf_add(day.setdefault("perf", {}), model, lo, event[13],
-                  event[14] if len(event) > 14 else None)
+                  event[14] if len(event) > 14 else None,
+                  includes_wait=event[15] if len(event) > 15 else None)
     try:
         hour = datetime.fromisoformat(event[0]).astimezone().hour
         amount = li + lo
@@ -4093,6 +4101,7 @@ def _codex_migrate_mixed_ledger(main_sources, reserve_sources):
         for snapshot in sources.values():
             result = _ledger_values(result, snapshot)
         result["_sources"] = sources
+        result.pop("_request_chain", None)
         result["_ledger_version"] = _CODEX_ACCOUNTING_VERSION
         if kept.get("_coverage_incomplete"):
             result["_coverage_incomplete"] = 1
@@ -4333,7 +4342,7 @@ def _codex_decode_json_string(raw):
         return raw.decode("utf-8", errors="ignore")
 
 
-def _codex_probe_record_header(data):
+def _codex_probe_record_header(data, with_role=False):
     """Read selected JSON fields from a bounded record prefix.
 
     Codex adds top-level metadata fields over time. This structural probe tracks
@@ -4344,6 +4353,7 @@ def _codex_probe_record_header(data):
     root_type = None
     payload_type = None
     model = None
+    role = None
     pending_keys = {}
     containers = []
     payload_depth = None
@@ -4391,6 +4401,8 @@ def _codex_probe_record_header(data):
                     payload_type = value
                 elif key == "model":
                     model = value
+                elif key == "role":
+                    role = value
             i = lookahead
             continue
 
@@ -4418,6 +4430,8 @@ def _codex_probe_record_header(data):
             pending_keys.pop(depth, None)
         i += 1
 
+    if with_role:
+        return timestamp, root_type, payload_type, role
     return timestamp, root_type, payload_type, model
 
 
@@ -4852,7 +4866,7 @@ def _codex_canonical_file_cache(file_cache):
 # 计时是后来加的：旧缓存里的事件没有它。不为此整体重扫 33GB 历史，而是每轮挑最近几天
 # 改动过、还没带计时的会话，从新到旧重解析一小批，几十轮刷新后最近一周就补齐了。
 # 3：TTFT 改存细分桶直方图，取中位数。
-_CODEX_PERF_VERSION = 3
+_CODEX_PERF_VERSION = 4
 _CODEX_PERF_BACKFILL_DAYS = 7
 _CODEX_PERF_BACKFILL_BYTES = 120 * 1024 * 1024
 
@@ -5134,7 +5148,7 @@ def scan_codex(bounds, cache, local_only=False):
                         # model, response id, generation seconds, time to first token
                         if li or lc or lo or lr:
                             events.append([ts.isoformat(), dk, *totals, li, lc, lo, lr, cost, model,
-                                           response_id, gen, ttft])
+                                           response_id, gen, ttft, perf_first is None])
                             perf_trigger = perf_first = None
             except OSError:
                 continue
@@ -19780,6 +19794,414 @@ def wrapped():
     print(json.dumps(build_wrapped(_arg_period(), refresh=False, _cache=cache), ensure_ascii=False))
 
 
+def _read_published_scan_cache():
+    """Read the published snapshot without migrating, scanning, or writing it."""
+    try:
+        return _read_scan_cache_file()[0]
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _codex_output_rate_identity(cache=None):
+    cache = _read_published_scan_cache() if cache is None else cache
+    entries = []
+    def signature(path):
+        try:
+            stat = os.stat(path)
+            return [stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size]
+        except OSError:
+            return None
+    for path, entry in sorted((cache.get("codex") or {}).items()):
+        if not isinstance(entry, dict) or not entry.get("canonical"):
+            continue
+        entries.append([path, signature(path), signature(_codex_event_cache_path(path)),
+                        {key: entry.get(key) for key in (
+                            "sig", "session_id", "forked_from_id", "canonical", "dedupe_peers",
+                            "drop_count", "event_count", "event_cache_size", "parsed_size", "parsed_guard")}])
+    return hashlib.sha256(json.dumps(["local", "request_output_v1", 1, entries],
+                         sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def _codex_speed_value(output, reasoning, millis):
+    """Request output (including reasoning) over its whole, unpadded time window."""
+    if (output < 100 or reasoning < 0 or reasoning > output or millis < 1000
+            or millis >= 2 * 3600 * 1000 or output * 1000 > 10000 * millis):
+        return None
+    return {"tokens": output, "milliseconds": millis}
+
+
+def _iter_codex_speed_records(path, end_offset, budget=None):
+    """Read timing metadata only; bound memory even for image and tool-output lines."""
+    limit = 64 * 1024
+    offset = 0
+    budget = {"remaining": 120 * 1024 * 1024} if budget is None else budget
+    with _open_codex_rollout(path) as handle:
+        def read_line():
+            nonlocal offset
+            count = min(limit, budget["remaining"])
+            if end_offset is not None:
+                count = min(count, end_offset - offset)
+            raw = handle.readline(max(count, 0))
+            offset += len(raw)
+            budget["remaining"] -= len(raw)
+            return raw
+        while end_offset is None or offset < end_offset:
+            if budget["remaining"] <= 0:
+                yield None, None, None, None, None
+                break
+            raw = read_line()
+            if not raw:
+                break
+            complete = raw.endswith(b"\n")
+            prefix = raw
+            while (not complete and budget["remaining"] > 0
+                   and (end_offset is None or offset < end_offset)):
+                raw = read_line()
+                if not raw:
+                    break
+                complete = raw.endswith(b"\n")
+            if not complete:
+                yield None, None, None, None, None
+                break
+            if not prefix.strip():
+                continue
+            ts, root, kind, role = _codex_probe_record_header(prefix[:1024], with_role=True)
+            if (not ts or not root or (root == "response_item" and (
+                    not kind or (kind == "message" and role not in ("user", "developer", "system", "assistant"))))):
+                # Unknown large records may hide an input/tool boundary. Never bridge them.
+                yield None, None, None, None, None
+                continue
+            data = None
+            if root in ("session_meta", "token_usage_record", "turn_context") or (
+                    root == "response_item" and kind == "agent_message") or (
+                    root == "event_msg" and kind in ("token_count", "task_started", "task_complete", "turn_aborted")):
+                # An oversized/incomplete timing record cannot establish a reliable window.
+                try:
+                    data = json.loads(prefix)
+                    if not isinstance(data, dict) or not isinstance(data.get("payload"), dict):
+                        data = None
+                except (ValueError, UnicodeDecodeError):
+                    data = None
+            yield _iso_to_epoch(ts), root, kind, role, data
+
+
+def _codex_request_timings(path, entry, now, budget=None):
+    """Associate local timing with committed usage identities, never recount tokens.
+
+    Whole-turn timing is usable only for a complete single-call turn with no
+    external tool/input interruption. Other calls use explicit neighbouring
+    input/output evidence, never an invented start at the previous usage.
+    """
+    size = os.path.getsize(path)
+    compressed = str(path).endswith(".zst")
+    boundary = None if compressed else int(entry.get("parsed_size", size))
+    if compressed:
+        stat = os.stat(path)
+        if entry.get("sig") != f"{stat.st_mtime_ns}:{size}":
+            raise ValueError("compressed rollout changed after collection")
+    elif boundary > size or boundary < 0:
+        raise ValueError("rollout changed after collection")
+    guard = entry.get("parsed_guard")
+    if not compressed and guard and _codex_offset_guard(path, boundary) != guard:
+        raise ValueError("rollout changed after collection")
+    turns, by_id, by_event = {}, {}, {}
+    partial = False
+    turn_id = None
+    agent_path = None
+    last_input = None
+    answering = None
+    previous_end = None
+    previous_total = None
+    pending = []
+    legacy = None
+
+    def usage_key(usage):
+        return tuple(int(usage.get(k, 0) or 0) for k in (
+            "input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens"))
+
+    def interrupt_turn():
+        if turn_id in turns:
+            turns[turn_id]["unsafe"] = True
+
+    for ts, root, kind, role, obj in _iter_codex_speed_records(path, boundary, budget):
+        if ts is None:
+            partial = True
+            interrupt_turn()
+            answering, last_input, previous_end = None, None, None
+            continue
+        if ts > now:
+            continue
+        if root == "response_item":
+            is_tool_result = kind.endswith("_output")
+            if is_tool_result or (kind == "message" and role in ("user", "developer", "system")):
+                if is_tool_result or answering is not None:
+                    interrupt_turn()
+                if answering is not None:
+                    answering["interrupted"] = True
+                    if not is_tool_result or ts < answering["end"]:
+                        answering["ambiguous"] = True
+                last_input = ts
+            elif kind == "reasoning" or kind.endswith("_call") or (kind == "message" and role == "assistant"):
+                if kind.endswith("_call"):
+                    interrupt_turn()
+                if answering is None:
+                    answering = {"start": last_input, "first": ts, "end": ts,
+                                 "interrupted": False, "ambiguous": False}
+                else:
+                    if answering["interrupted"] or ts < answering["end"]:
+                        answering["ambiguous"] = True
+                        interrupt_turn()
+                    answering["end"] = ts
+            elif kind == "agent_message":
+                payload = (obj or {}).get("payload") or {}
+                if obj is None:
+                    partial = True
+                if obj is None or agent_path is None or payload.get("recipient") == agent_path:
+                    # A mailbox arrival does not prove that a blocked agent sent a request.
+                    interrupt_turn()
+                    if answering is None:
+                        last_input = None
+            continue
+        if obj is None and (root in ("token_usage_record", "turn_context") or (
+                root == "event_msg" and kind in ("token_count", "task_started", "task_complete", "turn_aborted"))):
+            partial = True
+            interrupt_turn()
+            answering, last_input, previous_end = None, None, None
+            continue
+        payload = (obj or {}).get("payload") or {}
+        if root == "session_meta":
+            if agent_path is None and obj is not None:
+                agent_path = payload.get("agent_path") or "/root"
+            continue
+        if root == "turn_context":
+            if turn_id is not None and payload.get("turn_id") not in (None, turn_id):
+                interrupt_turn()
+                answering, last_input, previous_end = None, None, None
+            turn_id = payload.get("turn_id") or turn_id
+            continue
+        if root == "event_msg" and kind == "user_message":
+            if answering is not None:
+                answering["interrupted"] = True
+                answering["ambiguous"] = True
+                interrupt_turn()
+            last_input = ts
+            continue
+        if root == "event_msg" and kind == "task_started":
+            if turn_id in turns and turns[turn_id]["complete"] is None:
+                interrupt_turn()
+            turn_id = payload.get("turn_id")
+            if turn_id:
+                turn = turns.setdefault(turn_id, {"started": ts, "calls": [], "complete": None})
+                if turn["calls"] or turn["started"] != ts:
+                    turn["unsafe"] = True
+            last_input, answering, pending, legacy, previous_end = ts, None, [], None, None
+            continue
+        if root == "event_msg" and kind in ("task_complete", "turn_aborted"):
+            completed_turn = turns.get(payload.get("turn_id") or turn_id)
+            if completed_turn is not None:
+                if kind == "turn_aborted":
+                    completed_turn["unsafe"] = True
+                else:
+                    completed_turn["complete"] = (ts, payload)
+            turn_id, last_input, answering, previous_end = None, None, None, None
+            continue
+        if root == "token_usage_record":
+            owner = payload.get("thread_id")
+            if owner and entry.get("session_id") and owner != entry["session_id"]:
+                continue
+            raw_id = payload.get("response_id")
+            response = hashlib.sha256(str(raw_id).encode()).hexdigest() if raw_id else None
+            if response and response in by_id:
+                continue
+            usage = payload.get("usage")
+            if not isinstance(usage, dict):
+                continue
+            values = usage_key(usage)
+            raw_total = payload.get("thread_token_usage") or {}
+            total = usage_key(raw_total)
+            if raw_total and legacy and legacy[0] == (total, values):
+                record = legacy[1]
+                if response:
+                    by_id[response] = record
+                by_event[(ts, values)] = record
+                legacy = None
+                continue
+            pending.append(values)
+            current_turn = payload.get("turn_id") or turn_id
+        elif root == "event_msg" and kind == "token_count":
+            info = payload.get("info") or {}
+            usage = info.get("last_token_usage")
+            if not isinstance(usage, dict):
+                continue
+            values = usage_key(usage)
+            raw_total = info.get("total_token_usage") or {}
+            total = usage_key(raw_total)
+            duplicate = bool(raw_total) and total == previous_total
+            if raw_total:
+                previous_total = total
+            if values in pending:
+                pending.remove(values)
+                continue
+            if duplicate:
+                continue
+            current_turn, response = turn_id, None
+        else:
+            continue
+        if not any(values):
+            continue
+        asked = answering["start"] if answering else None
+        output_end = answering["end"] if answering else None
+        # Without output-item evidence a tool result might belong to this very
+        # request. Do not manufacture a request window from that timestamp.
+        end = output_end if output_end is not None and last_input is not None and last_input > output_end else ts
+        valid = (answering is not None and not answering["ambiguous"] and asked is not None
+                 and asked <= answering["first"] <= output_end <= end <= ts
+                 and (previous_end is None or asked >= previous_end))
+        millis = round((end - asked) * 1000) if valid and end > asked else 0
+        record = {"milliseconds": millis, "timing": "inferred", "usage": values, "timestamp": ts}
+        by_event[(ts, values)] = record
+        if response:
+            by_id[response] = record
+        if current_turn:
+            turns.setdefault(current_turn, {"started": None, "calls": [], "complete": None})["calls"].append(record)
+        if root != "token_usage_record":
+            legacy = ((total, values), record)
+        previous_end, answering = end, None
+        if last_input is not None and last_input <= end:
+            last_input = None
+    for turn in turns.values():
+        complete = turn["complete"]
+        if complete and not turn.get("unsafe") and turn["started"] is not None and len(turn["calls"]) == 1:
+            record = turn["calls"][0]
+            completed_at, payload = complete
+            try:
+                duration = int(payload.get("duration_ms", 0) or 0)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            elapsed = round((completed_at - turn["started"]) * 1000)
+            if (turn["started"] <= record["timestamp"] <= completed_at
+                    and duration > 0 and abs(duration - elapsed) <= 1000):
+                record["milliseconds"] = duration
+                record["timing"] = "turn"
+    return by_id, by_event, partial
+
+
+def build_codex_output_rate(period="1h", now_epoch=None, _cache=None):
+    """Read-only usage totals plus request speeds associated with local timing.
+
+    Existing committed event identities and amounts remain authoritative.
+    Timing never changes token accounting, caches, quota queries or the ledger.
+    """
+    now = int(_time.time() if now_epoch is None else now_epoch)
+    minute = now // 60 * 60
+    if period in ("today", "analysis"):
+        start = int(datetime.fromtimestamp(now).astimezone().replace(
+            hour=0, minute=0, second=0, microsecond=0).timestamp())
+    else:
+        start = minute - (359 if period == "6h" else 59) * 60
+    if period == "analysis":
+        start = min(start, minute - 359 * 60)
+    cache = _read_published_scan_cache() if _cache is None else _cache
+    ready = (isinstance(cache, dict) and cache.get("v") == _SCAN_CACHE_VERSION
+             and isinstance(cache.get("codex"), dict))
+    result = {"metric": "request_output_v1", "start": start, "end": now, "ready": ready,
+              "partial": False, "points": [], "samples": [],
+              "identity": _codex_output_rate_identity(cache)}
+    if not ready:
+        return result
+
+    entries = {path: entry for path, entry in (cache.get("codex") or {}).items()
+               if isinstance(entry, dict) and entry.get("canonical")
+               and entry.get("event_count")}
+    active_sessions = set()
+    for path, entry in entries.items():
+        first = _iso_to_epoch(entry.get("first_event_ts"))
+        last = _iso_to_epoch(entry.get("last_event_ts"))
+        if (first is None or first <= now) and (last is None or last >= start):
+            active_sessions.add(entry.get("session_id") or path)
+
+    buckets = {}
+    budget = {"remaining": 120 * 1024 * 1024}
+    seen_by_session = {}
+    for path, entry in sorted(entries.items()):
+        session = entry.get("session_id") or path
+        if session not in active_sessions:
+            continue
+        seen = seen_by_session.setdefault(session, set())
+        skip = int(entry.get("drop_count", 0) or 0)
+        count = max(int(entry["event_count"]) - skip, 0)
+        read = 0
+        selected = []
+        try:
+            # Read all segments of an active session in the accounting order:
+            # overlapping response IDs must be deduplicated before time filtering.
+            for row in _iter_codex_cached_events(path, start_index=skip, limit=count):
+                read += 1
+                if len(row) < 9:
+                    result["partial"] = True
+                    continue
+                response_id = row[12] if len(row) > 12 else None
+                if response_id:
+                    if response_id in seen:
+                        continue
+                    seen.add(response_id)
+                ts = _iso_to_epoch(row[0])
+                if ts is None:
+                    result["partial"] = True
+                    continue
+                if ts > now:
+                    deadline = math.ceil(ts)
+                    result["next_event_at"] = min(result.get("next_event_at", deadline), deadline)
+                    continue
+                if not start <= ts <= now:
+                    continue
+                output = int(row[8] or 0)
+                if output <= 0:
+                    continue
+                model = str(row[11] or "unknown") if len(row) > 11 else "unknown"
+                if _codex_is_unmetered_model(model):
+                    continue
+                key = (int(ts) // 60 * 60, model)
+                buckets[key] = buckets.get(key, 0) + output
+                if len(row) >= 10:
+                    selected.append((ts, row, response_id, model))
+            if read != count:
+                result["partial"] = True
+        except (OSError, TypeError, ValueError):
+            result["partial"] = True
+        if selected:
+            try:
+                by_id, by_event, partial = _codex_request_timings(path, entry, now, budget)
+                result["partial"] = result["partial"] or partial
+                for index, (ts, row, response_id, model) in enumerate(selected):
+                    timing = by_id.get(response_id) if response_id else None
+                    timing = timing or by_event.get((ts, tuple(row[6:10])))
+                    if timing is None:
+                        continue
+                    if timing["usage"] != tuple(row[6:10]) or by_event.get((ts, tuple(row[6:10]))) is not timing:
+                        result["partial"] = True
+                        continue
+                    speed = _codex_speed_value(int(row[8] or 0), int(row[9] or 0), timing["milliseconds"])
+                    if speed:
+                        identity = f"{session}:{response_id or (path, ts, index)}"
+                        result["samples"].append({"id": hashlib.sha256(identity.encode()).hexdigest(),
+                                                  "timestamp": ts, "model": model,
+                                                  "timing": timing["timing"], **speed})
+            except (OSError, TypeError, ValueError, json.JSONDecodeError):
+                result["partial"] = True
+    result["samples"].sort(key=lambda sample: (sample["timestamp"], sample["id"]))
+    result["points"] = [{"timestamp": ts, "model": model, "output": output}
+                        for (ts, model), output in sorted(buckets.items())]
+    if _codex_output_rate_identity(cache) != result["identity"]:
+        result["partial"] = True
+    return result
+
+
+def codex_output_rate():
+    print(json.dumps(build_codex_output_rate(_arg_period("1h")), ensure_ascii=False))
+
+
+
 def _load_dashboard_cache():
     """复用主刷新生成的扫描缓存；首次运行或缓存损坏时才补一次扫描。"""
     cache = _load_scan_cache()
@@ -20457,15 +20879,15 @@ def quota_detail():
     print(json.dumps(build_quota_detail(), ensure_ascii=False))
 
 
-def build_dashboard(period="all"):
-    cache = _load_dashboard_cache()
+def build_dashboard(period="all", read_only=False):
+    cache = _read_published_scan_cache() if read_only else _load_dashboard_cache()
     result = build_daily_costs(period, refresh=False, _cache=cache)
     result["wrapped"] = build_wrapped(period, refresh=False, _cache=cache)
     return result
 
 
 def dashboard():
-    print(json.dumps(build_dashboard(_arg_period()), ensure_ascii=False))
+    print(json.dumps(build_dashboard(_arg_period(), read_only="--read-only" in sys.argv), ensure_ascii=False))
 
 
 # ---------- 项目维度：唯一数据源 ----------
@@ -20761,7 +21183,11 @@ if __name__ == "__main__":
         sys.exit(update_prices())
     if "--update-unknown" in sys.argv:
         sys.exit(update_unknown())
-    if "--dashboard" in sys.argv:
+    if "--codex-output-rate-identity" in sys.argv:
+        print(_codex_output_rate_identity())
+    elif "--codex-output-rate" in sys.argv:
+        codex_output_rate()
+    elif "--dashboard" in sys.argv:
         dashboard()
     elif "--quota-detail" in sys.argv:
         quota_detail()

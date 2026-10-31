@@ -44,19 +44,20 @@ final class PerfStat: Codable, Equatable {
     let th: [String: Int]?
     let models: [String: PerfModelStat]?
     let en: Int?
+    let kn: Int?
 
     init(tps: Double, ttft: Double?, n: Int, o: Int? = nil, g: Double? = nil, tn: Int? = nil,
-         th: [String: Int]? = nil, models: [String: PerfModelStat]? = nil, en: Int? = nil) {
+         th: [String: Int]? = nil, models: [String: PerfModelStat]? = nil, en: Int? = nil, kn: Int? = nil) {
         self.tps = tps; self.ttft = ttft; self.n = n
         self.o = o; self.g = g; self.tn = tn; self.th = th; self.models = models
-        self.en = en
+        self.en = en; self.kn = kn
     }
 
     static func == (lhs: PerfStat, rhs: PerfStat) -> Bool {
         lhs.overall == rhs.overall && lhs.models == rhs.models
     }
 
-    var overall: PerfModelStat { .init(tps: tps, ttft: ttft, n: n, o: o, g: g, tn: tn, th: th, en: en) }
+    var overall: PerfModelStat { .init(tps: tps, ttft: ttft, n: n, o: o, g: g, tn: tn, th: th, en: en, kn: kn) }
 
     /// 按模型行的显示名找这一行的速度。两边名字出自同一套归并规则，但同一模型的大小写、
     /// 标点写法可能不完全一样（GLM-5.3 / glm 5.3），对不上时只比字母和数字。
@@ -81,7 +82,7 @@ final class PerfStat: Codable, Equatable {
             models[name] = models[name].map { $0.merged(with: stat) } ?? stat
         }
         return PerfStat(tps: total.tps, ttft: total.ttft, n: total.n, o: total.o, g: total.g,
-                        tn: total.tn, th: total.th, models: models.isEmpty ? nil : models, en: total.en)
+                        tn: total.tn, th: total.th, models: models.isEmpty ? nil : models, en: total.en, kn: total.kn)
     }
 }
 
@@ -94,11 +95,19 @@ struct PerfModelStat: Codable, Equatable {
     var tn: Int? = nil
     var th: [String: Int]? = nil
     var en: Int? = nil
+    var kn: Int? = nil
+
+    enum CodexTimingBasis { case generation, request }
+    var codexTimingBasis: CodexTimingBasis? {
+        guard n > 0, kn == n, let en, en >= 0, en <= n else { return nil }
+        return en == 0 ? .generation : en == n ? .request : nil
+    }
 
     func merged(with other: PerfModelStat) -> PerfModelStat {
         let n = n + other.n
         var result = PerfModelStat(tps: 0, ttft: nil, n: n)
         if en != nil || other.en != nil { result.en = (en ?? 0) + (other.en ?? 0) }
+        if kn != nil || other.kn != nil { result.kn = (kn ?? 0) + (other.kn ?? 0) }
         if let o, let g, let otherO = other.o, let otherG = other.g, g + otherG > 0 {
             result.o = o + otherO
             result.g = g + otherG

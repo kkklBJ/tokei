@@ -115,7 +115,7 @@ token 快照误删。
 - 输出 = `outputTokens`（已包含 `reasoningTokens`）
 - 缓存读、缓存写、推理作为输入/输出的组成明细展示
 - 总量 = 输入 + 输出
-- `deepseek-official` 路由固定采用 DeepSeek 官方直连价，不受 OpenRouter 价格更新影响
+- `deepseek-official` / `deepseek-account` 路由固定采用 DeepSeek 官方直连价，不受 OpenRouter 价格更新影响
 - 官方直连使用人民币原价，按下文历史切点和峰谷时段计费；第三方保留渠道价格
 
 **Kimi Code** — 官方 wire 日志字段独立:
@@ -218,7 +218,7 @@ Codex、Claude、OpenClaw、Pi、Prime Agent、WorkBuddy、DeepSeek Harness、Qw
 Kimi Code 按可识别来源保存日快照。同日旧会话日志消失后，保留旧来源，再累计新来源；
 同一来源的重复扫描不重复加总。Codex 无现存日志时仍从账本提供历史，Dashboard 和回顾
 同时使用保留的模型及小时明细。来源标识以散列保存，并发保存合并来源，解析口径升级
-可替换对应来源的旧快照。
+可替换对应来源的旧快照。Codex 另要求请求链证明候选包含已接受的旧请求；仅版本更高或总量更大不足以覆盖历史，缺少证据时保留旧值并标注覆盖不完整。凭据随计数原子保存，不能被来源裁剪移除。
 
 旧版仅有日汇总的账本保留无法归属的余额，不把旧日总量与当前日志直接相加。
 旧模型明细与余额不一致时归入 `unknown`；旧小时明细超过余额时不继续使用该小时分布，
@@ -302,7 +302,7 @@ hit% = cached / input × 100
 
 ### DeepSeek 官方 API 人民币潮汐价格
 
-DeepSeek Harness 的 `provider=deepseek-official`，以及 OpenCode 明确记录的 `providerID=deepseek` / `deepseek-official`，按请求时间使用官方人民币价格。未知渠道不凭模型名推断为官方；OpenRouter 等第三方继续使用其渠道价格。
+DeepSeek Harness 的 `provider=deepseek-official` / `deepseek-account`，以及 OpenCode 明确记录的 `providerID=deepseek` / `deepseek-official`，按请求时间使用官方人民币价格。未知渠道不凭模型名推断为官方；OpenRouter 等第三方继续使用其渠道价格。
 
 下表单位均为 **人民币 / 百万 token**，每格按缓存命中输入 / 缓存未命中输入 / 输出排列：
 
@@ -585,3 +585,11 @@ session_total = input + output + cache_read + cache_write
 - DeepSeek Harness 从无来源明细的旧账本迁移时，已完整重建 token 的零余额不再保留旧币种费用；仍有无法重建的历史 token 时保留旧费用，不猜测历史汇率或渠道。
 - OpenCode 仅有按日汇总的历史账本且日志不完整时，保留原日快照，避免新计价版本覆盖更大的历史总量。此时费用保持旧口径，直到现存日志恢复完整；无法据此精确分离被删除记录和后续新增调用。
 - 项目排行显示人民币费用；活动热图颜色按每日 token 量计算，费用标签仍按美元、人民币分别显示，币种之间不相加。
+
+
+### 本地 v1.0.50 的速度与趋势补充
+
+- 上游 Codex `perf` 仅在全部样本有可信计时口径且一致时显示 TPS：生成阶段与含等待请求分别标注；混合或未知口径隐藏汇总 TPS，TTFT 独立依据有效样本展示。旧样本缺 `kn` 不能推定为纯生成。
+- 本地 `request_output_v1` 保留 1h / 6h / today、模型筛选与请求散点。输出包含推理子集；使用完整请求耗时并排除可识别工具等待。该指标不与上游生成阶段统计合并，也不要求两套不同有效样本总体相等。应用级缓存按已发布事件与源文件身份失效，缩小范围仅在内存过滤。
+- 每日额度为同日同周期有效读数的已观测下降，单位百分点；回升不抵扣。跨日下降不分配日期，同日长缺口标近似；旧快照单列参考，不混入已验证小计。6 小时速率继续要求连续、有效且同周期的观测。
+- 长期 token 趋势覆盖全部工具（包括 DeepSeek）及 7/30/365 天。补零仅表示已记录范围内无记录，不保证该日完整采集。趋势与速度查询只读已发布快照和账本，不因打开页面重算历史费用。

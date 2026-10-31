@@ -241,29 +241,28 @@ struct QuotaHistoryStoreCheck {
             codex(62 * hour, 85),
         ]
         let rows = QuotaHistoryProjection.dailyConsumption(
-            from: points, tool: .codex, calendar: calendar)
+            from: points, tool: .codex, calendar: calendar, now: Date(timeIntervalSince1970: Double(day + 3 * 86400)))
         try expect(rows.count == 3, "one row per calendar day: \(rows.count)")
-        try expect(rows[2].consumed == 7 && rows[2].refills == 0 && rows[2].isComplete,
-                   "day one uses 7 points and is fully sampled")
-        try expect(rows[1].consumed == 3 + 7 + 3, "day two: drops add up, rises never offset them")
-        try expect(rows[1].refills == 1, "only the jump to 97 is a refill, not 90 -> 91")
-        try expect(rows[1].isComplete, "day two is sampled at both ends")
-        try expect(rows[0].consumed == 3 && !rows[0].isComplete,
-                   "a drop across an overnight gap makes the receiving day approximate")
+        try expect(rows.allSatisfy { $0.consumed == 0 && !$0.isComplete },
+                   "legacy snapshots cannot establish verified daily subtotals")
+        try expect(rows[2].legacyReference == 7 && rows[1].legacyReference == 13,
+                   "legacy same-day drops stay available as a separate reference")
+        try expect(rows[0].legacyReference == 0,
+                   "legacy cross-midnight drops must not be assigned to a day")
 
         // 夜里没用、读数过期不留快照：空档里额度没动，两天都说得准
         let quietNight = QuotaHistoryProjection.dailyConsumption(
             from: [codex(hour / 2, 60), codex(18 * hour, 55), codex(34 * hour, 55),
                    codex(40 * hour, 50)],
-            tool: .codex, calendar: calendar)
-        try expect(quietNight.count == 2 && quietNight.allSatisfy(\.isComplete),
+            tool: .codex, calendar: calendar, now: Date(timeIntervalSince1970: Double(day + 3 * 86400)))
+        try expect(quietNight.count == 2 && quietNight.allSatisfy { !$0.isComplete },
                    "an overnight gap without any drop is not approximate")
-        try expect(quietNight[0].consumed == 5 && quietNight[1].consumed == 5,
+        try expect(quietNight[0].legacyReference == 5 && quietNight[1].legacyReference == 5,
                    "each day keeps its own drops")
 
         // 最早那天之前没有记录，开头缺采样时说不准
         let partialStart = QuotaHistoryProjection.dailyConsumption(
-            from: [codex(12 * hour, 60), codex(20 * hour, 55)], tool: .codex, calendar: calendar)
+            from: [codex(12 * hour, 60), codex(20 * hour, 55)], tool: .codex, calendar: calendar, now: Date(timeIntervalSince1970: Double(day + 3 * 86400)))
         try expect(partialStart.count == 1 && !partialStart[0].isComplete,
                    "the oldest day starting late is approximate")
     }

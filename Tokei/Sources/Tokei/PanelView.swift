@@ -102,7 +102,7 @@ struct PanelView: View {
     @AppStorage("doubaoWorkQuotaEnabled") private var doubaoWorkQuotaEnabled = false
     /// 默认关闭：仅在 Desktop 缓存不可用时复用 Claude Code CLI 登录态查询官方额度。
     @AppStorage("claudeCLIQuotaEnabled") private var claudeCLIQuotaEnabled = false
-    @AppStorage(ActivityReporter.enabledKey) private var activityStatisticsEnabled = true
+    @AppStorage(ActivityReporter.enabledKey) private var activityStatisticsEnabled = !Updater.isLocalBuild
     /// 菜单栏额度来源（与显示卡片独立），每项是一个具体窗口。
     /// 只有历史上就默认开的 Claude 5h 与 Codex 周保持默认开，其余窗口默认关，避免抢占状态栏。
     @AppStorage(MenuBarQuotaSource.claude5h.defaultsKey) private var menuBarQuotaClaude5h = true
@@ -248,7 +248,9 @@ struct PanelView: View {
         VStack(alignment: .leading, spacing: 13) {
             header
             if mode == .quotaHistory {
+                CodexOutputRateView(store: store)
                 QuotaHistoryView(history: store.quotaHistory, onLoad: store.loadQuotaDetail)
+                DailyTokenHistoryView(store: store)
             } else if mode == .dashboard {
                 DashboardView(store: store)
             } else if mode == .projects {
@@ -697,6 +699,10 @@ struct PanelView: View {
             (x.reset_cards?.count ?? 0) > 0
         VStack(alignment: .leading, spacing: 11) {
             cardHead("Codex", tint: Theme.codex, sessions: r.sessions, toolID: "codex")
+            Button { mode = .quotaHistory } label: {
+                Label(L("查看模型速度"), systemImage: "chart.xyaxis.line")
+                    .font(.system(size: Theme.fontSize(10))).foregroundStyle(Theme.codex)
+            }.buttonStyle(.plain)
             if r.sessions > 0 {
                 CostHeadline(value: Fmt.human(r.in + r.cached + r.out), caption: L("%@ 总量", sel.label), tint: Theme.codex)
                 metricGrid([.init("dollarsign.circle", L("≈成本"), String(format: "$%.2f", r.cost))],
@@ -707,11 +713,11 @@ struct PanelView: View {
                         .init("arrow.up", L("输出"), Fmt.human(r.out)),
                     ]
                     if r.reason > 0 { items.append(.init("brain", L("推理"), Fmt.human(r.reason))) }
-                    return items + perfMetrics(r.perf)
+                    return items + perfMetrics(r.perf, strictCodex: true)
                 }(), tint: Theme.codex)
                 if !r.models.isEmpty {
                     tokenModelDisclosure(r.models, open: $codexModelsOpen, tint: Theme.codex,
-                                         reasonIncludedInOutput: true, perf: r.perf)
+                                         reasonIncludedInOutput: true, perf: r.perf, strictCodex: true)
                 }
             } else if hasQuotaData {
                 usageEmptyHint(recent: recentUsageHint { key in
@@ -2049,14 +2055,15 @@ struct PanelView: View {
 
     /// 平均输出速度、TTFT 中位数两格，只在有样本时出现。速度 = 输出 token 总数 ÷ 生成总时长，
     /// 拿不到首字时间的请求速度含等待（端到端）；TTFT 有长尾，取中位数。
-    func perfMetrics(_ perf: PerfStat?, includeTTFT: Bool = true) -> [Metric] {
+    func perfMetrics(_ perf: PerfStat?, includeTTFT: Bool = true, strictCodex: Bool = false) -> [Metric] {
         guard let perf, perf.n > 0 else { return [] }
         let includesWait = (perf.en ?? 0) > 0
         let speedLabel = includesWait ? L("平均输出速度（含等待）") : L("平均输出速度")
-        var items: [Metric] = [.init("gauge.medium", speedLabel, Fmt.tps(perf.tps),
+        var items: [Metric] = [.init("gauge.medium", strictCodex ? (includesWait ? L("请求平均速度（含等待）") : L("生成阶段速度（日志估算）")) : speedLabel, Fmt.tps(perf.tps),
                                      help: includesWait
                                        ? L("输出 token 总数 ÷ 记录耗时；%@ 个请求中，%@ 个包含首字等待，无法还原纯生成速度", perf.n, perf.en ?? 0)
                                        : L("输出 token 总数 ÷ 生成总时长，来自 %@ 个请求；拿不到首字时间的请求按整个请求的耗时算", perf.n))]
+        if strictCodex && perf.overall.codexTimingBasis == nil { items = [] }
         if includeTTFT, let ttft = perf.ttft {
             items.append(.init("timer", L("TTFT 中位数"), Fmt.seconds(ttft),
                                help: L("首字延迟：从发出请求到收到第一个 token 的时间，%@ 个请求的中位数", perf.tn ?? perf.n)))
@@ -2324,7 +2331,7 @@ struct PanelView: View {
                               reasonIncludedInOutput: Bool = false,
                               inclusiveIO: Bool = false,
                               periodLabel: String? = nil,
-                              perf: PerfStat? = nil) -> some View {
+                              perf: PerfStat? = nil, strictCodex: Bool = false) -> some View {
         Button {
             open.wrappedValue.toggle()
         } label: {
@@ -2413,7 +2420,7 @@ struct PanelView: View {
                                            tokReason: m.reason,
                                            pin: m.pin, pout: m.pout, pcr: m.pcr, hit: hit, tint: tint,
                                            componentsAreSubtotals: inclusiveIO, priceRef: m.pref,
-                                           perf: perf?.model(named: m.name))
+                                           perf: perf?.model(named: m.name), strictCodex: strictCodex)
                         }
                     }
                 }
@@ -2514,7 +2521,7 @@ struct PanelView: View {
     func modelDetailRow(tokIn: Int, tokOut: Int, tokCR: Int, tokCW: Int, tokReason: Int = 0,
                          pin: Double, pout: Double, pcr: Double = 0, hit: Double = 0, tint: Color,
                          componentsAreSubtotals: Bool = false, priceRef: String? = nil,
-                         perf: PerfModelStat? = nil) -> some View {
+                         perf: PerfModelStat? = nil, strictCodex: Bool = false) -> some View {
         // 跟卡片上的指标一个规格：字号随面板字号设置，数值用主色，标签用次级色。
         // 以前固定 8.5 / 9 号加三级灰，叠在半透明底色上看着发虚。
         let tagFont = Font.system(size: Theme.fontSize(10), weight: .semibold, design: .monospaced)
@@ -2538,12 +2545,14 @@ struct PanelView: View {
                     detailTag("◉ \(Fmt.human(tokReason))", label: componentsAreSubtotals ? L("其中推理") : L("推理"),
                               tagFont: tagFont, labelFont: labelFont, bg: bg, border: border)
                 }
-                if let perf {
+                if let perf, !strictCodex || perf.codexTimingBasis != nil || perf.ttft != nil {
                     HStack(spacing: 2) {
-                        Text((perf.en ?? 0) > 0 ? L("平均速度（含等待）") : L("平均速度")).font(labelFont).foregroundStyle(Theme.tSecondary)
-                        Text(Fmt.tps(perf.tps)).font(tagFont).foregroundStyle(tint)
+                        if !strictCodex || perf.codexTimingBasis != nil {
+                            Text(strictCodex ? (perf.codexTimingBasis == .request ? L("请求平均速度（含等待）") : L("生成阶段速度（日志估算）")) : ((perf.en ?? 0) > 0 ? L("平均速度（含等待）") : L("平均速度"))).font(labelFont).foregroundStyle(Theme.tSecondary)
+                            Text(Fmt.tps(perf.tps)).font(tagFont).foregroundStyle(tint)
+                        }
                         if let ttft = perf.ttft {
-                            Text("·").font(tagFont).foregroundStyle(tint.opacity(0.6))
+                            if !strictCodex || perf.codexTimingBasis != nil { Text("·").font(tagFont).foregroundStyle(tint.opacity(0.6)) }
                             Text(L("TTFT 中位数")).font(labelFont).foregroundStyle(Theme.tSecondary)
                             Text(Fmt.seconds(ttft)).font(tagFont).foregroundStyle(tint)
                         }

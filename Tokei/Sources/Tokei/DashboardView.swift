@@ -264,7 +264,7 @@ final class DashboardRepository: ObservableObject {
 
         DispatchQueue.global(qos: .utility).async {
             let result = DataLoader.runScriptRaw(
-                args: ["--dashboard", "--period", key],
+                args: ["--dashboard", "--read-only", "--period", key],
                 timeout: 30
             )
             let payload = result.exitCode == 0 && !result.timedOut

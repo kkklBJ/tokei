@@ -4,7 +4,8 @@ import Foundation
 @MainActor
 final class ActivityReporter: NSObject, URLSessionTaskDelegate {
     nonisolated static let enabledKey = "shareBasicActivity"
-    static let shared = ActivityReporter()
+    static let shared = ActivityReporter(defaultEnabled:
+        !(Bundle.main.object(forInfoDictionaryKey: "TokeiLocalBuild") as? Bool ?? false))
     nonisolated static let endpoint = URL(string: "https://tokei-ops.lanshuagent.com/v1/heartbeat")!
 
     struct State: Codable {
@@ -33,10 +34,10 @@ final class ActivityReporter: NSObject, URLSessionTaskDelegate {
     init(defaults: UserDefaults = .standard, stateURL: URL? = nil,
          endpoint: URL = ActivityReporter.endpoint,
          configuration: URLSessionConfiguration = .ephemeral,
-         clock: @escaping () -> Date = Date.init) {
+         clock: @escaping () -> Date = Date.init, defaultEnabled: Bool = true) {
         self.defaults = defaults
         // Registration supplies a default without overwriting a saved opt-out.
-        defaults.register(defaults: [Self.enabledKey: true])
+        defaults.register(defaults: [Self.enabledKey: defaultEnabled])
         self.stateURL = stateURL ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Tokei/Telemetry/state.json")
         self.endpoint = endpoint

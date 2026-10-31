@@ -74,8 +74,17 @@ struct QuotaDailyConsumption: Identifiable {
     /// 这天的数说得准。采样空档跨过零点、期间又掉了额度时，说不清掉在哪天，
     /// 界面标「约」；空档里额度没动就不影响。
     var isComplete: Bool
+    var legacyReference: Double = 0
+    var unassignedDrop: Double = 0
+    var observations: Int = 0
+    var segments: Int = 0
 
     var id: String { "\(Int(dayStart.timeIntervalSince1970)):\(window)" }
+}
+
+enum QuotaConsumptionRate {
+    case available(perHour: Double, consumed: Double, start: Date, end: Date)
+    case unavailable(String)
 }
 
 /// Precomputes all chart inputs once per SwiftUI body evaluation.
@@ -201,6 +210,90 @@ struct QuotaHistoryProjection {
         self.hoverSamples = hoverSamples
     }
 
+    /// Weekly quota only: different quota windows are not interchangeable.
+    /// Observation times, not repeated polling times, define the measured span.
+    static func sixHourConsumptionRate(
+        points: [QuotaHistoryPoint], tool: QuotaHistoryTool, now: Date
+    ) -> QuotaConsumptionRate {
+        struct Reading {
+            var timestamp: Int
+            var remaining: Double
+            var resetAt: Int
+        }
+        let end = Int(now.timeIntervalSince1970)
+        let cutoff = end - 6 * 3600
+        // The live quota cache refreshes every 5 minutes; allow one poll of slack.
+        let edgeTolerance = 6 * 60
+        let maximumGap = 10 * 60
+        var readings: [Reading] = []
+        let captures = points.filter {
+            $0.timestamp >= cutoff - maximumGap && $0.timestamp <= end
+        }.sorted { $0.timestamp < $1.timestamp }
+        for point in captures {
+            guard let remaining = tool == .codex ? point.codexWeekRemaining : point.claudeWeekRemaining else {
+                continue
+            }
+            guard remaining.isFinite, (0...100).contains(remaining) else {
+                return .unavailable("检测到无效额度读数") // l10n-ignore: localized at presentation
+            }
+            guard let observedAt = tool == .codex ? point.codexReadingAt : point.claudeReadingAt,
+                  let resetAt = tool == .codex ? point.codexWeekResetAt : point.claudeWeekResetAt else {
+                if point.timestamp >= cutoff {
+                    return .unavailable("旧记录缺少读数时间或周期") // l10n-ignore: localized at presentation
+                }
+                continue
+            }
+            guard observedAt > 0, observedAt <= point.timestamp + 60,
+                  observedAt <= end, resetAt > observedAt else {
+                return .unavailable("额度读数已过期或时间异常") // l10n-ignore: localized at presentation
+            }
+            if let previous = readings.last {
+                guard observedAt >= previous.timestamp else {
+                    return .unavailable("检测到读数时间回退") // l10n-ignore: localized at presentation
+                }
+                if observedAt == previous.timestamp {
+                    guard remaining == previous.remaining, resetAt == previous.resetAt else {
+                        return .unavailable("同一时刻的额度读数不一致") // l10n-ignore: localized at presentation
+                    }
+                    continue // Reusing one cached response is not another observation.
+                }
+            }
+            readings.append(Reading(timestamp: observedAt, remaining: remaining, resetAt: resetAt))
+        }
+        guard let firstIndex = readings.firstIndex(where: { $0.timestamp >= cutoff }),
+              let last = readings.last else {
+            return .unavailable("等待有效额度读数") // l10n-ignore: localized at presentation
+        }
+        guard end - last.timestamp <= edgeTolerance, last.resetAt > end else {
+            return .unavailable("最新额度读数已过期") // l10n-ignore: localized at presentation
+        }
+        // Include the preceding observation when validating the starting anchor;
+        // a spike exactly on the six-hour boundary must not become consumption.
+        let validation = readings[max(0, firstIndex - 1)...]
+        for (previous, current) in zip(validation, validation.dropFirst()) {
+            guard previous.resetAt == current.resetAt else {
+                return .unavailable("近 6 小时跨越额度重置") // l10n-ignore: localized at presentation
+            }
+            guard current.remaining <= previous.remaining + 1e-9 else {
+                return .unavailable("检测到同周期额度回跳") // l10n-ignore: localized at presentation
+            }
+            guard current.timestamp - previous.timestamp <= maximumGap else {
+                return .unavailable("有效额度读数中断") // l10n-ignore: localized at presentation
+            }
+        }
+        let first = readings[firstIndex]
+        guard first.timestamp - cutoff <= edgeTolerance, last.timestamp > first.timestamp else {
+            return .unavailable("有效读数尚未覆盖近 6 小时") // l10n-ignore: localized at presentation
+        }
+        let consumed = max(0, first.remaining - last.remaining)
+        return .available(
+            perHour: consumed * 3600 / Double(last.timestamp - first.timestamp),
+            consumed: consumed,
+            start: Date(timeIntervalSince1970: Double(first.timestamp)),
+            end: Date(timeIntervalSince1970: Double(last.timestamp))
+        )
+    }
+
     /// 最近一次明显回升取全部留存快照，避免被当前图表的 24h 范围隐藏。
     /// 这里只描述实际读数的变化，不推断是否使用了重置卡。
     static func latestRecovery(
@@ -243,79 +336,105 @@ struct QuotaHistoryProjection {
     /// 不留快照，这种空档里额度没动就谈不上归错天；只有空档跨过零点、期间又确实掉了
     /// 额度，并且落在离当天开头 / 结尾超过 `edgeTolerance` 的位置，才标两边中受影响的
     /// 那天。另外最早那天之前的用量本来就没记录，它开头缺采样时也标「约」。
+    /// Daily observed drops, using reading times and known weekly cycles.
+    /// Unattributable cross-midnight changes never enter a daily subtotal.
     static func dailyConsumption(
-        from points: [QuotaHistoryPoint],
-        tool: QuotaHistoryTool,
-        calendar: Calendar = .current,
-        refillThreshold: Double = 10,
-        edgeTolerance: TimeInterval = 2 * 3600
+        from points: [QuotaHistoryPoint], tool: QuotaHistoryTool,
+        calendar: Calendar = .current, refillThreshold: Double = 10,
+        edgeTolerance: TimeInterval = 6 * 60, now: Date = Date()
     ) -> [QuotaDailyConsumption] {
         struct Day {
-            var consumed = 0.0
-            var refills = 0
-            var first = Int.max
-            var last = Int.min
+            var consumed = 0.0, legacy = 0.0, unassigned = 0.0
+            var refills = 0, observations = 0, segments = 0
+            var first = Int.max, last = Int.min
             var uncertain = false
         }
-        func dayStart(_ timestamp: Int) -> Date {
-            calendar.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(timestamp)))
+        struct Reading { var at: Int; var value: Double; var reset: Int }
+        let window = tool == .codex ? "周" : "周 · 全部" // l10n-ignore: persisted window identity
+        func start(_ at: Int) -> Date {
+            calendar.startOfDay(for: Date(timeIntervalSince1970: Double(at)))
         }
-        var days: [String: [Date: Day]] = [:]
-        var previous: [String: (value: Double, timestamp: Int)] = [:]
-        for point in points.sorted(by: { $0.timestamp < $1.timestamp }) {
-            let today = dayStart(point.timestamp)
-            for window in tool.windowNames {
-                guard let remaining = value(for: window, point: point, tool: tool) else { continue }
-                var day = days[window]?[today] ?? Day()
-                day.first = min(day.first, point.timestamp)
-                day.last = max(day.last, point.timestamp)
-                if let prior = previous[window] {
-                    if remaining < prior.value {
-                        day.consumed += prior.value - remaining
-                        let priorDay = dayStart(prior.timestamp)
-                        if priorDay != today {
-                            // 这次下降跨过了零点：离当天开头太远，可能有一部分属于前一天
-                            if TimeInterval(point.timestamp) - today.timeIntervalSince1970 > edgeTolerance {
-                                day.uncertain = true
-                            }
-                            let priorEnd = calendar.date(byAdding: .day, value: 1, to: priorDay) ?? priorDay
-                            if priorEnd.timeIntervalSince1970 - TimeInterval(prior.timestamp) > edgeTolerance {
-                                days[window]?[priorDay]?.uncertain = true
-                            }
-                        }
-                    } else if remaining - prior.value >= refillThreshold {
-                        day.refills += 1
+        func fields(_ p: QuotaHistoryPoint) -> (Double?, Int?, Int?) {
+            tool == .codex ? (p.codexWeekRemaining, p.codexReadingAt, p.codexWeekResetAt)
+                : (p.claudeWeekRemaining, p.claudeReadingAt, p.claudeWeekResetAt)
+        }
+        let sorted = points.sorted { $0.timestamp < $1.timestamp }
+        var identities: [Int: Reading] = [:], conflicts: Set<Int> = []
+        for p in sorted {
+            let (value, at, reset) = fields(p)
+            if let value, let at, let reset {
+                if let old = identities[at], old.value != value || old.reset != reset { conflicts.insert(at) }
+                identities[at] = Reading(at: at, value: value, reset: reset)
+            }
+        }
+        let knownMinutes = Set(sorted.compactMap { p -> Int? in
+            let (_, at, reset) = fields(p)
+            return at != nil && reset != nil ? at! / 60 : nil
+        })
+        var days: [Date: Day] = [:]
+        var previous: Reading?, legacy: (at: Int, value: Double)?
+        var seen: Set<Int> = []
+        for p in sorted {
+            if p.timestamp > Int(now.timeIntervalSince1970) + 60 { continue }
+            let (value, at, reset) = fields(p)
+            if at == nil && reset == nil && knownMinutes.contains(p.timestamp / 60) { continue }
+            guard let value else {
+                if let previous { days[start(previous.at)]?.uncertain = true }
+                previous = nil; legacy = nil; continue
+            }
+            let dayKey = start(at ?? p.timestamp)
+            var day = days[dayKey] ?? Day()
+            guard value.isFinite, (0...100).contains(value) else {
+                day.uncertain = true; days[dayKey] = day; previous = nil; legacy = nil; continue
+            }
+            guard let at, let reset else {
+                day.uncertain = true
+                if at == nil && reset == nil && !knownMinutes.contains(p.timestamp / 60) {
+                    if let prior = legacy, start(prior.at) == dayKey, p.timestamp > prior.at {
+                        day.legacy += max(0, prior.value - value)
                     }
+                    legacy = (p.timestamp, value)
+                } else { legacy = nil }
+                days[dayKey] = day; previous = nil; continue
+            }
+            legacy = nil
+            guard !conflicts.contains(at) else {
+                day.uncertain = true; days[dayKey] = day; previous = nil; continue
+            }
+            if seen.contains(at) { continue } // a cached response is one observation
+            guard at > 0, at <= p.timestamp + 60, p.timestamp - at <= 6 * 60,
+                  reset > at, previous.map({ at > $0.at }) ?? true else {
+                day.uncertain = true; days[dayKey] = day; previous = nil; continue
+            }
+            seen.insert(at)
+            day.observations += 1; day.first = min(day.first, at); day.last = max(day.last, at)
+            if let prior = previous {
+                let priorDay = start(prior.at)
+                if prior.reset != reset {
+                    day.refills += 1 // known cycle change, not a rise threshold
+                } else if priorDay == dayKey {
+                    day.segments += 1
+                    day.consumed += max(0, prior.value - value)
+                    if at - prior.at > 10 * 60 || value > prior.value { day.uncertain = true }
+                } else {
+                    day.unassigned += max(0, prior.value - value)
+                    day.uncertain = true
+                    days[priorDay]?.uncertain = true
                 }
-                days[window, default: [:]][today] = day
-                previous[window] = (remaining, point.timestamp)
             }
+            previous = Reading(at: at, value: value, reset: reset)
+            days[dayKey] = day
         }
-        var consumptions: [QuotaDailyConsumption] = []
-        for (window, byDay) in days {
-            let oldest = byDay.keys.min()
-            for (start, day) in byDay {
-                let dayFirstInterval = TimeInterval(day.first)
-                let startInterval = start.timeIntervalSince1970
-                let missingHistory: Bool = (start == oldest) && ((dayFirstInterval - startInterval) > edgeTolerance)
-                let isComplete: Bool = !day.uncertain && !missingHistory
-                consumptions.append(QuotaDailyConsumption(
-                    dayStart: start,
-                    window: window,
-                    consumed: day.consumed,
-                    refills: day.refills,
-                    isComplete: isComplete
-                ))
-            }
-        }
-        return consumptions.sorted { a, b in
-            if a.dayStart != b.dayStart {
-                return a.dayStart > b.dayStart
-            }
-            let aIdx = tool.windowNames.firstIndex(of: a.window) ?? 0
-            let bIdx = tool.windowNames.firstIndex(of: b.window) ?? 0
-            return aIdx < bIdx
-        }
+        return days.map { key, day in
+            let end = calendar.date(byAdding: .day, value: 1, to: key) ?? key
+            let observedEnd = min(end.timeIntervalSince1970, now.timeIntervalSince1970)
+            let complete = day.segments > 0 && !day.uncertain
+                && Double(day.first) - key.timeIntervalSince1970 <= edgeTolerance
+                && observedEnd - Double(day.last) <= edgeTolerance
+            return QuotaDailyConsumption(dayStart: key, window: window, consumed: day.consumed,
+                refills: day.refills, isComplete: complete, legacyReference: day.legacy,
+                unassignedDrop: day.unassigned, observations: day.observations, segments: day.segments)
+        }.sorted { $0.dayStart > $1.dayStart }
     }
 
     func nearestHoverSample(to date: Date) -> QuotaHoverSample? {
@@ -377,7 +496,12 @@ struct QuotaHistoryProjection {
         for point: QuotaHistoryPoint,
         tool: QuotaHistoryTool
     ) -> [QuotaModelActivity] {
-        tool == .claude ? point.claudeActivity : point.codexActivity
+        guard tool == .codex else { return point.claudeActivity }
+        return point.codexActivity.filter {
+            $0.model.localizedCaseInsensitiveCompare("Codex Auto Review") != .orderedSame &&
+            $0.model.localizedCaseInsensitiveCompare("codex-auto-review") != .orderedSame &&
+            $0.model.localizedCaseInsensitiveCompare("openai/codex-auto-review") != .orderedSame
+        }
     }
 
     private static func activity(
@@ -407,5 +531,29 @@ struct QuotaHistoryProjection {
         default:
             return nil
         }
+    }
+}
+
+
+/// Reuse daily sorting/aggregation across chart hovers and page reopenings.
+final class QuotaTrendCache {
+    static let shared = QuotaTrendCache()
+    private var points: [QuotaHistoryPoint] = []
+    private var tool: QuotaHistoryTool?
+    private var zone: String?
+    private var minute = Int.min
+    private var rows: [QuotaDailyConsumption] = []
+    private var rate: QuotaConsumptionRate = .unavailable("等待有效额度读数") // l10n-ignore: localized at presentation
+
+    func analysis(points: [QuotaHistoryPoint], tool: QuotaHistoryTool,
+                  now: Date = Date(), calendar: Calendar = .current)
+        -> (daily: [QuotaDailyConsumption], rate: QuotaConsumptionRate) {
+        let minute = Int(now.timeIntervalSince1970) / 60
+        if self.points != points || self.tool != tool || zone != calendar.timeZone.identifier || self.minute != minute {
+            self.points = points; self.tool = tool; zone = calendar.timeZone.identifier; self.minute = minute
+            rows = QuotaHistoryProjection.dailyConsumption(from: points, tool: tool, calendar: calendar, now: now)
+            rate = QuotaHistoryProjection.sixHourConsumptionRate(points: points, tool: tool, now: now)
+        }
+        return (rows, rate)
     }
 }

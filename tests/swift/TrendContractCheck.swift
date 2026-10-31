@@ -1,0 +1,59 @@
+import Foundation
+
+private func check(_ condition: @autoclosure () -> Bool, _ message: String) throws {
+    if !condition() { throw NSError(domain: message, code: 1) }
+}
+
+@main struct TrendContractCheck {
+    static func main() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let base = Int(ISO8601DateFormatter().date(from: "2026-10-29T00:00:00+08:00")!.timeIntervalSince1970)
+        let now = Date(timeIntervalSince1970: Double(base + 3 * 86400))
+        let reset = base + 7 * 86400
+        func point(_ minute: Int, _ value: Double, read: Int? = nil, cycle: Int? = nil) -> QuotaHistoryPoint {
+            .init(timestamp: base + minute * 60, codexWeekRemaining: value,
+                  codexWeekResetAt: cycle ?? reset, codexReadingAt: base + (read ?? minute) * 60)
+        }
+        func rows(_ points: [QuotaHistoryPoint]) -> [QuotaDailyConsumption] {
+            QuotaHistoryProjection.dailyConsumption(from: points, tool: .codex, calendar: cal, now: now)
+        }
+        let valid = rows([point(600, 80), point(605, 70)])[0]
+        try check(valid.consumed == 10 && valid.observations == 2 && valid.segments == 1, "same day verified drop")
+        let repeats = rows([point(600, 80), point(601, 80, read: 600), point(605, 70), point(606, 70, read: 605)])[0]
+        try check(repeats.consumed == 10 && repeats.observations == 2 && repeats.segments == 1, "cached responses do not extend coverage")
+        let cycles = rows([point(600, 80), point(605, 70), point(610, 100, cycle: reset + 86400), point(615, 95, cycle: reset + 86400)])[0]
+        try check(cycles.consumed == 15 && cycles.refills == 1, "separate cycles retain both drops without netting reset")
+        let cross = rows([point(1430, 80), point(1450, 70)])
+        try check(cross.count == 2 && cross.allSatisfy { $0.consumed == 0 && !$0.isComplete }, "cross midnight is not attributed")
+        try check(cross[0].unassignedDrop == 10 && cross[1].unassignedDrop == 0, "unassigned amount is disclosed once")
+        let gap = rows([point(600, 80), point(660, 70)])[0]
+        try check(gap.consumed == 10 && !gap.isComplete, "same day gap keeps approximate drop")
+        let stale = rows([point(600, 90), point(605, 80), point(610, 70, read: 540), point(615, 60), point(620, 55)])[0]
+        try check(stale.consumed == 15 && !stale.isComplete, "stale endpoints break comparison while keeping trusted segments")
+        let unknown = QuotaHistoryPoint(timestamp: base + 610 * 60, codexWeekRemaining: 70, codexReadingAt: base + 610 * 60)
+        try check(rows([point(600, 90), point(605, 80), unknown, point(615, 60), point(620, 55)])[0].consumed == 15, "unknown cycle breaks comparison")
+        let legacy = [QuotaHistoryPoint(timestamp: base + 600 * 60, codexWeekRemaining: 80),
+                      QuotaHistoryPoint(timestamp: base + 605 * 60, codexWeekRemaining: 70)]
+        let old = rows(legacy)[0]
+        try check(old.consumed == 0 && old.legacyReference == 10 && old.segments == 0 && !old.isComplete, "legacy reference remains separate")
+        let overlap = rows(legacy + [point(600, 80), point(605, 70)])[0]
+        try check(overlap.consumed == 10 && overlap.legacyReference == 0, "one observation cannot be counted in old and new paths")
+        try check(rows([]).isEmpty, "no observations does not create complete zeros")
+        let single = rows([point(600, 80)])[0]
+        try check(single.observations == 1 && single.segments == 0 && !single.isComplete, "one point awaits a valid segment")
+        let zero = rows([point(600, 80), point(605, 80)])[0]
+        try check(zero.consumed == 0 && zero.segments == 1, "verified flat segment can show observed zero")
+        let rise = rows([point(600, 80), point(605, 70), point(610, 90), point(615, 85)])[0]
+        try check(rise.consumed == 15 && rise.refills == 0, "same-cycle rise never nets consumption or proves official reset")
+        let conflicting = rows([point(600, 90), point(605, 80), point(606, 70, read: 605), point(610, 60), point(615, 55)])[0]
+        try check(conflicting.consumed == 5, "conflicting observation cannot be either differential endpoint")
+        for count in [7, 30, 365] {
+            let series = DailyTokenSeries.make(totals: ["2026-10-28": 100, "2026-10-29": 200, "2099-01-01": 999], days: count,
+                                              now: Date(timeIntervalSince1970: Double(base + 3600)), calendar: cal)
+            try check(series.count == count && series.reduce(0) { $0 + $1.tokens } == 300, "calendar fill and future exclusion")
+            try check(series.last?.key == "2026-10-29", "local calendar day boundary")
+        }
+        print("trend contract checks passed")
+    }
+}

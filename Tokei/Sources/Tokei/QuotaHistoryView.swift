@@ -10,8 +10,6 @@ private enum QuotaHistorySpan: Int, CaseIterable, Identifiable {
     case sixHours = 6
     case day = 24
     case week = 168
-    case month = 720
-    case year = 8760
 
     var id: Int { rawValue }
     var label: String {
@@ -20,8 +18,6 @@ private enum QuotaHistorySpan: Int, CaseIterable, Identifiable {
         case .sixHours: return "6h"
         case .day: return "24h"
         case .week: return L("1周")
-        case .month: return L("1月")
-        case .year: return L("1年")
         }
     }
     var axisStride: Int {
@@ -36,7 +32,7 @@ private enum QuotaHistorySpan: Int, CaseIterable, Identifiable {
     /// 跨度超过一天时,每个刻度都写 HH:mm 会重复出现 00:00,改标日期。
     var axisShowsDate: Bool { rawValue >= 168 }
     /// 额度% 快照只留 7 天,再长的跨度没有曲线可画,改用账本里的每日消耗。
-    var showsDailyTokens: Bool { self == .month || self == .year }
+    var showsDailyTokens: Bool { false }
     var days: Int { max(rawValue / 24, 1) }
 }
 
@@ -56,7 +52,7 @@ struct QuotaHistoryView: View {
     @ObservedObject var history: QuotaHistoryStore
     let onLoad: () -> Void
     @ObservedObject private var detail = QuotaDetailRepository.shared
-    @State private var tool: QuotaHistoryTool = .claude
+    @AppStorage("quotaHistoryTool") private var tool: QuotaHistoryTool = .codex
     @State private var span: QuotaHistorySpan = .day
     @State private var cycleTool: String?
     @State private var expandedCycleHistory: Set<String> = []
@@ -150,7 +146,7 @@ struct QuotaHistoryView: View {
             let largest = max(rows.map(\.consumed).max() ?? 0, 0.1)
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(L("每天用了多少额度"))
+                    Text(L("最近 7 天 · 已观测额度下降"))
                         .font(.system(size: Theme.fontSize(12), weight: .bold))
                         .foregroundStyle(Theme.tPrimary)
                     Text(L(window))
@@ -170,18 +166,28 @@ struct QuotaHistoryView: View {
                                 .frame(width: max(2, proxy.size.width * CGFloat(row.consumed / largest)))
                         }
                         .frame(width: 96, height: 7)
-                        Text(row.isComplete
-                             ? String(format: "%.1f%%", row.consumed)
-                             : L("约 %@", String(format: "%.1f%%", row.consumed)))
+                        Text(row.segments == 0 ? L("等待有效观测") :
+                             (row.isComplete ? String(format: "%.1f pp", row.consumed)
+                              : L("约 %@", String(format: "%.1f pp", row.consumed))))
                             .font(.system(size: Theme.fontSize(10.5), weight: .semibold, design: .monospaced))
                             .foregroundStyle(Theme.tPrimary)
                             .frame(width: 64, alignment: .trailing)
                         if row.refills > 0 {
-                            Text(L("回满 ×%@", row.refills))
+                            Text(L("周期切换 ×%@", row.refills))
                                 .font(.system(size: Theme.fontSize(9)))
                                 .foregroundStyle(Theme.tTertiary)
                         }
                         Spacer()
+                    }
+                    Text(L("有效观测 %@ 次 · 可归属片段 %@ 段", row.observations, row.segments))
+                        .font(.system(size: Theme.fontSize(9))).foregroundStyle(Theme.tTertiary)
+                    if row.unassignedDrop > 0 {
+                        Text(L("跨日观测下降 %@ 个百分点，无法分配日期", String(format: "%.1f", row.unassignedDrop)))
+                            .font(.system(size: Theme.fontSize(9))).foregroundStyle(Theme.tTertiary)
+                    }
+                    if row.legacyReference > 0 {
+                        Text(L("旧快照参考：约 %@ 个百分点（未计入小计）", String(format: "%.1f", row.legacyReference)))
+                            .font(.system(size: Theme.fontSize(9))).foregroundStyle(Theme.tTertiary)
                     }
                 }
             }
@@ -191,7 +197,7 @@ struct QuotaHistoryView: View {
     private var footnote: some View {
         Text(span.showsDailyTokens
              ? L("长跨度画的是每日真实 token 消耗，已合并所有设备的账本（CLI 清理旧日志也不缩水）；额度百分比快照只保留 7 天，画不了这么长。")
-             : L("额度曲线来自本机定时快照；每日用量是当天剩余额度下降之和，回满不抵扣，当天有一头没采到的标「约」；模型标记来自同一分钟内本地会话 token 增量，仅表示相关活动，不等同于官方逐模型扣费归因。"))
+             : L("额度属于本机账号/窗口；日小计仅累积同日同周期有效读数的已观测下降，采样缺口标「约」，跨日差额不分配日期。回升不抵扣；模型活动仅表示时间关联，并非官方逐模型扣费明细。"))
             .font(.system(size: Theme.fontSize(9.5)))
             .foregroundStyle(Theme.tTertiary)
             .fixedSize(horizontal: false, vertical: true)
@@ -621,11 +627,13 @@ struct QuotaHistoryView: View {
                 Text(L("采样点"))
                     .font(.system(size: Theme.fontSize(9.5)))
                     .foregroundStyle(Theme.tTertiary)
-                Text("\(projection.points.count)")
+                Text("\(projection.hoverSamples.count)")
                     .font(.system(size: Theme.fontSize(15), weight: .bold, design: .rounded))
                     .foregroundStyle(Theme.tPrimary)
             }
             Spacer()
+            consumptionRateSummary(QuotaTrendCache.shared.analysis(
+                points: history.points, tool: tool).rate)
             if let largest = projection.dropEvents.max(by: { $0.drop < $1.drop }) {
                 VStack(alignment: .trailing, spacing: 3) {
                     Text(L("最大区间下降"))
@@ -635,6 +643,31 @@ struct QuotaHistoryView: View {
                         .font(.system(size: Theme.fontSize(12), weight: .semibold, design: .monospaced))
                         .foregroundStyle(seriesColor(for: largest.window))
                 }
+            }
+        }
+    }
+
+    private func consumptionRateSummary(_ rate: QuotaConsumptionRate) -> some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            Text(L("周额度 · 近 6 小时平均消耗"))
+                .font(.system(size: Theme.fontSize(9.5)))
+                .foregroundStyle(Theme.tTertiary)
+            switch rate {
+            case let .available(perHour, consumed, start, end):
+                Text(L("%@ 个百分点/小时", String(format: "%.1f", perHour)))
+                    .font(.system(size: Theme.fontSize(12), weight: .semibold, design: .monospaced))
+                    .foregroundStyle(seriesColor(for: tool == .codex ? "周" : "周 · 全部")) // l10n-ignore
+                    .help(L("%@ → %@；按有效读数间的实际时长计算，包含空闲时间。", start.formatted(.dateTime.month().day().hour().minute()), end.formatted(.dateTime.month().day().hour().minute())))
+                Text(L("累计消耗 %@ 个百分点", String(format: "%.1f", consumed)))
+                    .font(.system(size: Theme.fontSize(8.5)))
+                    .foregroundStyle(Theme.tTertiary)
+            case let .unavailable(reason):
+                Text(L("暂无法计算"))
+                    .font(.system(size: Theme.fontSize(12), weight: .semibold))
+                    .foregroundStyle(Theme.tSecondary)
+                Text(L(reason))
+                    .font(.system(size: Theme.fontSize(8.5)))
+                    .foregroundStyle(Theme.tTertiary)
             }
         }
     }
@@ -770,7 +803,7 @@ struct QuotaHistoryView: View {
                 tool: tool
             ),
             latestRecovery: QuotaHistoryProjection.latestRecovery(from: history.points, tool: tool),
-            daily: QuotaHistoryProjection.dailyConsumption(from: history.points, tool: tool)
+            daily: QuotaTrendCache.shared.analysis(points: history.points, tool: tool, now: now).daily
         )
     }
 
@@ -1009,6 +1042,7 @@ private struct QuotaHistoryChart: View {
                     }
             }
         }
+        .transaction { $0.animation = nil }
         .chartXScale(domain: start ... end)
         .chartYScale(domain: 0 ... 100, range: .plotDimension(padding: 5))
         // 图例显示译名；颜色仍按数据里的窗口标识取，两边同一个顺序对上。
