@@ -244,5 +244,56 @@ class DeepSeekHarnessTests(unittest.TestCase):
         self.assertTrue(USAGE._names_model("zcode/GLM-5.3-Flash"))
 
 
+    def test_account_route_uses_native_cny_for_messages_and_interrupted_chunks(self):
+        timestamp = int(datetime(2026, 10, 28, 8, tzinfo=timezone.utc).timestamp() * 1000)
+        for event_type in ("assistant/message", "assistant/chunk"):
+            with self.subTest(event_type=event_type):
+                event = harness_event(event_type, timestamp, 1, 1, {
+                    "inputTokens": 118_795, "outputTokens": 38_170,
+                    "cacheReadTokens": 2_554_368,
+                }, model="deepseek-flash")
+                if event_type == "assistant/message":
+                    event["data"]["message"]["source"]["provider"] = "deepseek-account"
+                with mock.patch.object(USAGE, "_raw_price", side_effect=AssertionError(
+                        "account route must not fall back to channel USD prices")):
+                    record = USAGE._deepseek_harness_usage_record(
+                        event, "deepseek-flash", "deepseek-account")
+                self.assertEqual(record["cost"], 0)
+                self.assertAlmostEqual(record["cost_cny"], 0.64512472)
+
+    def test_account_route_reparses_unchanged_v5_cache_and_replaces_usd_ledger(self):
+        timestamp = int(datetime(2026, 10, 28, 8, tzinfo=timezone.utc).timestamp() * 1000)
+        event = harness_event("assistant/message", timestamp, 1, 1, {
+            "inputTokens": 118_795, "outputTokens": 38_170,
+            "cacheReadTokens": 2_554_368,
+        }, model="deepseek-flash")
+        event["data"]["message"]["source"]["provider"] = "deepseek-account"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "session.jsonl"
+            path.write_text(json.dumps(event) + "\n", encoding="utf-8")
+            st = path.stat()
+            old_record = dict(USAGE._deepseek_harness_usage_record(event),
+                              cost=0.38974512474, cost_cny=0)
+            cache = {"deepseek_harness": {str(path): {
+                "sig": f"{st.st_mtime_ns}:{st.st_size}", "cost_version": 5,
+                "sid": "session", "records": [old_record],
+            }}}
+            sources = {}
+            USAGE._ledger_add_record_source(sources, "session", old_record["date"], old_record)
+            old_day = sources["session"][old_record["date"]]
+            old_day["_cost_version"] = 5
+            USAGE.ledger_reconcile("deepseek_harness", {old_record["date"]: old_day}, sources)
+            with mock.patch.object(USAGE, "DEEPSEEK_HARNESS_DIR", tmp):
+                result = USAGE.scan_deepseek_harness(USAGE.range_bounds(), cache)
+            self.assertGreater(cache["deepseek_harness"][str(path)]["cost_version"], 5)
+            total = result["ranges"]["all"]
+            self.assertEqual(total["cost"], 0)
+            self.assertAlmostEqual(total["cost_cny"], 0.64512472)
+            self.assertEqual(USAGE.token_total(total), 2_711_333)
+            self.assertAlmostEqual(total["models"]["deepseek-flash"]["cost_cny"], 0.64512472)
+            stored = USAGE._load_ledger()["tools"]["deepseek_harness"][old_record["date"]]
+            self.assertEqual(stored["cost"], 0)
+            self.assertAlmostEqual(stored["cost_cny"], 0.64512472)
+
 if __name__ == "__main__":
     unittest.main()

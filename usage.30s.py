@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# TOKEI_COLLECTOR_REVISION=11
+# TOKEI_COLLECTOR_REVISION=13
 # <bitbar.title>AI Usage Bar</bitbar.title>
 # <bitbar.version>v0.1</bitbar.version>
 # <bitbar.author>local</bitbar.author>
@@ -1025,8 +1025,8 @@ _SCAN_CACHE_FILE = _DEFAULT_SCAN_CACHE_FILE
 _SCAN_CACHE_VERSION = 21
 _SCAN_CACHE_MIGRATABLE_VERSION = 19
 _CODEX_EVENT_CACHE_SUFFIX = ".codex-events"
-_CODEX_PARSER_VERSION = 9
-_CODEX_ACCOUNTING_VERSION = 7
+_CODEX_PARSER_VERSION = 10
+_CODEX_ACCOUNTING_VERSION = 9
 
 
 # ---------- Codex Luna Reserve ----------
@@ -1412,12 +1412,7 @@ def ledger_flush():
             stored = fresh["tools"].setdefault(tool, {})
             for dk, day in days.items():
                 kept = stored.get(dk)
-                if (tool == "codex" and kept
-                        and _ledger_record_version(day) > _ledger_record_version(kept)):
-                    # Reserve attribution upgrades may lower Codex totals. Replace the
-                    # old mixed day before source merging can recreate its remainder.
-                    stored[dk] = day
-                elif day.get("_sources") is not None:
+                if day.get("_sources") is not None:
                     stored[dk] = _ledger_merge_sources(kept, day["_sources"], tool)
                     for key in ("projects", "sessions"):
                         if isinstance(day.get(key), list):
@@ -1426,7 +1421,7 @@ def ledger_flush():
                         and _ledger_token_sum(kept, tool) > _ledger_token_sum(day, tool)):
                     continue  # Preserve concurrent historical snapshots too.
                 elif tool == "codex" and kept and "_sources" not in kept:
-                    stored[dk] = _codex_legacy_day(day if _ledger_source_preferred(day, kept) else kept)
+                    stored[dk] = dict(_codex_legacy_day(kept), _coverage_incomplete=1)
                 elif (kept is None
                         or _ledger_record_version(day) > _ledger_record_version(kept)
                         or (_ledger_record_version(day) == _ledger_record_version(kept)
@@ -1469,6 +1464,11 @@ def _prune_ledger_sources(ledger, today=None):
             continue
         for day_key, day in days.items():
             if day_key >= cutoff or not isinstance(day, dict):
+                continue
+            # Request-chain receipts are needed after cache loss to avoid
+            # accepting the same recovered contribution twice. Compact only
+            # days without these small, persistent source receipts.
+            if any(value.get("_request_chain") for value in (day.get("_sources") or {}).values()):
                 continue
             if day.pop("_sources", None) is not None:
                 pruned = True
@@ -1628,7 +1628,10 @@ def _ledger_values(left, right, subtract=False):
         if key == "_sources":
             continue
         a, b = left.get(key), right.get(key)
-        if key == "perf":
+        if key == "_request_chain":
+            if not subtract:
+                result[key] = b if b is not None else a
+        elif key == "perf":
             result[key] = _ledger_perf_values(a, b, subtract)
         elif isinstance(a, dict) or isinstance(b, dict):
             result[key] = _ledger_values(a if isinstance(a, dict) else {},
@@ -1658,7 +1661,7 @@ def _ledger_source_preferred(candidate, kept):
 
 def _codex_legacy_day(day):
     """Keep historical totals, but do not invent attribution for an old remainder."""
-    day = dict(day)
+    day = dict(_codex_billable_day(day))
     inp, out = day.get("in", 0), day.get("out", 0)
     day["cached"] = min(day.get("cached", 0), inp)
     day["reason"] = min(day.get("reason", 0), out)
@@ -1676,6 +1679,14 @@ def _codex_legacy_day(day):
 def _ledger_merge_sources(kept, current, tool=None):
     """Retain absent sources and replace known sources, never max the whole day."""
     kept = kept or {}
+    if tool == "codex":
+        kept = _codex_billable_day(kept)
+    guarded = tool in ("codex", "codex_reserve") and any(
+        value.get("_accounting_version", 0) >= 9 for value in current.values())
+    if guarded and kept and "_sources" not in kept:
+        # A pruned aggregate cannot prove which visible requests it already
+        # includes. Preserve it instead of inventing a new source remainder.
+        return dict(kept, _coverage_incomplete=1)
     sources = dict(kept.get("_sources") or {})
     if "_sources" not in kept and kept:
         live = {}
@@ -1684,11 +1695,18 @@ def _ledger_merge_sources(kept, current, tool=None):
         # v1 had no provenance. Preserve only its unattributed remainder, not
         # the whole old total plus all currently visible sessions.
         sources["legacy"] = _perf_drop_empty(_ledger_values(kept, live, subtract=True))
+    incomplete = False
     for source, snapshot in current.items():
         authoritative_codex_source = (
             tool in ("codex", "codex_reserve")
             and snapshot.get("_accounting_version", 0) >= _CODEX_ACCOUNTING_VERSION
         )
+        if guarded and source in sources and not _codex_source_extends(snapshot, sources[source]):
+            incomplete = True
+            continue
+        if guarded and source not in sources and "legacy" in sources:
+            incomplete = True
+            continue
         if authoritative_codex_source or _ledger_source_preferred(snapshot, sources.get(source)):
             sources[source] = snapshot
     # A fully reconstructed token remainder has no remaining token-priced cost.
@@ -1706,6 +1724,9 @@ def _ledger_merge_sources(kept, current, tool=None):
     result = {}
     for snapshot in sources.values():
         result = _ledger_values(result, snapshot)
+    result.pop("_request_chain", None)  # Receipts describe a source, not a day sum.
+    if incomplete:
+        result["_coverage_incomplete"] = 1
     result["_sources"] = sources
     return result
 
@@ -3606,6 +3627,42 @@ def _codex_migrate_event_cache(file_cache):
     return True
 
 
+def _codex_is_unmetered_model(model):
+    # ChatGPT-signed-in Auto-review is free and does not draw plan usage.
+    # https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan
+    return str(model or "").strip().lower() in ("codex-auto-review", "openai/codex-auto-review")
+
+def _codex_billable_day(day):
+    """Remove identifiable review usage from old snapshots without repricing paid models."""
+    if "_sources" in day:
+        sources = {key: _codex_billable_day(value) for key, value in day["_sources"].items()}
+        if all(value is day["_sources"][key] for key, value in sources.items()):
+            return day
+        result = {}
+        for value in sources.values():
+            result = _ledger_values(result, value)
+        for key, value in day.items():
+            result.setdefault(key, value)
+        result["_sources"] = sources
+        return result
+    models = day.get("models") or {}
+    excluded = [usage for model, usage in models.items() if _codex_is_unmetered_model(model)]
+    if not excluded:
+        return day
+    result = dict(day)
+    for field, model_fields in (("in", ("in", "cr")), ("cached", ("cr",)),
+                                ("out", ("out",)), ("reason", ("reason",)), ("cost", ("cost",))):
+        removed = sum(usage.get(key, 0) for usage in excluded for key in model_fields)
+        result[field] = max(0, day.get(field, 0) - removed)
+    result["models"] = {model: usage for model, usage in models.items()
+                        if not _codex_is_unmetered_model(model)}
+    if sum(day.get("hours") or []) > result["in"] + result["out"]:
+        # Mixed legacy snapshots lack per-model hours. Live compact events
+        # restore exact hours; deleted logs must not invent that allocation.
+        result["hours"] = [0] * 24
+    return result
+
+
 def _codex_price_model(model):
     """Codex 一个模型实际按哪个价计：成本和卡片上的单价都用它，两边才对得上。"""
     if _codex_is_reserve_model(model):
@@ -3616,6 +3673,8 @@ def _codex_price_model(model):
 
 
 def _codex_estimated_cost(model, inp, cached, out):
+    if _codex_is_unmetered_model(model):
+        return 0.0
     priced_model = _codex_price_model(model)
     base = _raw_price(priced_model)
     price_id = _pricing_id(priced_model)
@@ -3726,6 +3785,8 @@ def _codex_add_event(days, event):
     dk = event[1]
     li, lc, lo, lr, _ = event[6:11]
     model = event[11] if len(event) > 11 else None
+    if _codex_is_unmetered_model(model):
+        return
     cost = _codex_estimated_cost(model, li, lc, lo)
     day = days.setdefault(dk, _codex_day())
     day["in"] += li
@@ -3798,6 +3859,157 @@ def _codex_split_day(day):
     return main, reserve
 
 
+def _codex_source_extends(candidate, kept):
+    """A higher schema version is not evidence of historical coverage."""
+    prior = kept.get("_request_chain") or {}
+    proof = candidate.get("_request_chain") or {}
+    if not prior or not proof or proof.get("count", 0) < prior.get("count", 0):
+        return False
+    return (proof.get("digest") == prior.get("digest")
+            or proof.get("base") == prior.get("digest")
+            # Legacy token_count mirrors can acquire response IDs on a later
+            # scan. In that case also require the exact old event prefix,
+            # including timestamps and each request's token buckets.
+            or (prior.get("unidentified", 0) > 0 and prior.get("event_digest")
+                and prior["event_digest"] in (proof.get("event_digest"), proof.get("event_base"))))
+
+
+def _codex_source_proofs(file_cache, cache):
+    """Cache receipts for unchanged sessions; read only changed compact events.
+
+    A receipt commits to the ordered paid request identities and token amounts.
+    A candidate must contain the previously accepted prefix. Missing prefixes
+    remain archived; we deliberately do not append unverifiable partial tails.
+    """
+    memo = cache.setdefault("_codex_source_proofs", {})
+    groups = {}
+    for path, entry in file_cache.items():
+        if isinstance(entry, dict) and entry.get("canonical"):
+            groups.setdefault(str(entry.get("session_id") or path), []).append((path, entry))
+    result = {}
+    ledger = _load_ledger().get("tools", {})
+    for sid, entries in groups.items():
+        signature = hashlib.sha256(json.dumps([
+            (path, entry.get("sig"), entry.get("event_count"), entry.get("event_cache_size"),
+             entry.get("drop_count"), entry.get("accounting_version"))
+            for path, entry in sorted(entries)
+        ], separators=(',', ':')).encode()).hexdigest()
+        saved = memo.get(sid) or {}
+        if saved.get("signature") == signature:
+            result[sid] = saved["days"]
+            continue
+        events, seen = [], set()
+        try:
+            for path, entry in sorted(entries):
+                skip = int(entry.get("drop_count", 0) or 0)
+                count = max(0, int(entry.get("event_count", 0) or 0) - skip)
+                for row in _iter_codex_cached_events(path, start_index=skip, limit=count):
+                    if len(row) < 12 or _codex_is_unmetered_model(row[11]):
+                        continue
+                    rid = row[12] if len(row) > 12 else None
+                    if rid and rid in seen:
+                        continue
+                    if rid:
+                        seen.add(rid)
+                    events.append(row)
+        except (OSError, TypeError, ValueError):
+            result[sid] = {}
+            continue
+        states, prefixes, days = {}, {}, {}
+        source_id = hashlib.sha256(sid.encode()).hexdigest()
+        for row in sorted(events, key=lambda r: (r[0], str(r[12]) if len(r) > 12 else "")):
+            key = row[1]
+            kept = (ledger.get("codex", {}).get(key, {}).get("_sources", {}).get(source_id)
+                    or ledger.get("codex_reserve", {}).get(key, {}).get("_sources", {}).get(source_id) or {})
+            prior = kept.get("_request_chain") or {}
+            state = states.setdefault(key, {"count": 0, "digest": "00" * 32, "base": None,
+                                           "event_digest": "00" * 32, "event_base": None,
+                                           "unidentified": 0, "tail_stamp": None,
+                                           "tail": [], "event_tail": []})
+            identity = [row[0], *row[6:10], row[12] if len(row) > 12 else None]
+            encoded = json.dumps(identity, separators=(',', ':')).encode()
+            event_encoded = json.dumps(identity[:-1], separators=(',', ':')).encode()
+            request_hash = hashlib.sha256(encoded).hexdigest()
+            event_hash = hashlib.sha256(event_encoded).hexdigest()
+            state["digest"] = hashlib.sha256(bytes.fromhex(state["digest"]) +
+                encoded).hexdigest()
+            state["event_digest"] = hashlib.sha256(bytes.fromhex(state["event_digest"]) +
+                event_encoded).hexdigest()
+            # Equal timestamps do not encode request order. Keep only the last
+            # timestamp bucket so later inserts can prove containment without
+            # storing a permanent index of every historical response.
+            if state["tail_stamp"] != row[0]:
+                state.update(tail_stamp=row[0], tail=[], event_tail=[])
+            state["tail"].append(request_hash)
+            state["event_tail"].append(event_hash)
+            state["unidentified"] += int(not identity[-1])
+            state["count"] += 1
+            if prior.get("tail_stamp"):
+                prefix = prefixes.setdefault(key, {"n": 0, "d": "00"*32,
+                                                   "en": 0, "ed": "00"*32})
+                for count_key, digest_key, tail_key, fingerprint, payload, base_key in (
+                    ("n", "d", "tail", request_hash, encoded, "base"),
+                    ("en", "ed", "event_tail", event_hash, event_encoded, "event_base"),
+                ):
+                    if (row[0] < prior["tail_stamp"] or
+                            (row[0] == prior["tail_stamp"] and fingerprint in prior.get(tail_key, []))):
+                        prefix[count_key] += 1
+                        prefix[digest_key] = hashlib.sha256(
+                            bytes.fromhex(prefix[digest_key]) + payload).hexdigest()
+                        if prefix[count_key] == prior.get("count"):
+                            state[base_key] = prefix[digest_key]
+            elif state["count"] == prior.get("count"):
+                state["base"] = state["digest"]
+                state["event_base"] = state["event_digest"]
+            days[key] = {**state, "tail": list(state["tail"]),
+                         "event_tail": list(state["event_tail"])}
+        memo[sid] = {"signature": signature, "days": days}
+        result[sid] = days
+        cache["_dirty"] = True
+    for sid in memo.keys() - groups.keys():
+        del memo[sid]
+        cache["_dirty"] = True
+    return result
+
+
+def _codex_attach_source_proofs(file_cache, cache, main, reserve, seed=False):
+    proofs = _codex_source_proofs(file_cache, cache)
+    ledger = _load_ledger().get("tools", {})
+    legacy = {}
+    if seed:
+        for path, entry in file_cache.items():
+            if not isinstance(entry, dict) or not entry.get("canonical"):
+                continue
+            sid = str(entry.get("session_id") or path)
+            legacy[sid] = legacy.get(sid, True) and int(entry.get("accounting_version", 0) or 0) < 9
+    for tool, sources in (("codex", main), ("codex_reserve", reserve)):
+        for sid, days in sources.items():
+            source_id = hashlib.sha256(sid.encode()).hexdigest()
+            for day_key, snapshot in days.items():
+                proof = proofs.get(sid, {}).get(day_key)
+                if not proof:
+                    continue
+                snapshot["_request_chain"] = proof
+                if not seed:
+                    continue
+                if not legacy.get(sid):
+                    # Never turn coincidentally equal candidate totals into
+                    # retroactive evidence for an unknown historical set.
+                    continue
+                kept = ledger.get(tool, {}).get(day_key, {}).get("_sources", {}).get(source_id)
+                if not kept or kept.get("_request_chain"):
+                    continue
+                paid = _codex_billable_day(kept) if tool == "codex" else kept
+                expected = _codex_billable_day(snapshot) if tool == "codex" else snapshot
+                if tool == "codex" and day_key in reserve.get(sid, {}):
+                    expected = _ledger_values(expected, reserve[sid][day_key])
+                fields = ("in", "cached", "out", "reason", "cost", "models")
+                if all(_ledger_same(paid.get(k, {} if k == "models" else 0),
+                                    expected.get(k, {} if k == "models" else 0)) for k in fields):
+                    kept["_request_chain"] = proof
+                    _ledger_mark_dirty([day_key])
+
+
 def _codex_split_sources(file_cache):
     main_days, reserve_days = {}, {}
     main_sources, reserve_sources = {}, {}
@@ -3845,23 +4057,32 @@ def _codex_migrate_mixed_ledger(main_sources, reserve_sources):
         if not isinstance(kept, dict):
             continue
         main_current = main_by_day.get(dk, {})
+        # Splitting Reserve must obey the same historical coverage contract.
+        # Unknown legacy aggregates cannot prove that this visible Reserve
+        # slice has not already been charged to the main Codex ledger.
         if "_sources" not in kept:
-            actual = {}
-            for source_id in main_current.keys() | reserve_current.keys():
-                actual = _ledger_values(actual, main_current.get(source_id, {}))
-                actual = _ledger_values(actual, reserve_current.get(source_id, {}))
-            legacy = _codex_legacy_day(_ledger_values(kept, actual, subtract=True))
-            legacy["_accounting_version"] = _CODEX_ACCOUNTING_VERSION
-            legacy["_ledger_version"] = _CODEX_ACCOUNTING_VERSION
-            sources = {"legacy": legacy} if _codex_day_has_usage(legacy) else {}
-        else:
-            sources = dict(kept.get("_sources") or {})
+            if not kept.get("_coverage_incomplete"):
+                kept["_coverage_incomplete"] = 1
+                changed = True
+            for days in reserve_sources.values():
+                days.pop(dk, None)
+            continue
+        sources = dict(kept.get("_sources") or {})
 
         for source_id, reserve_snapshot in reserve_current.items():
+            old_source = sources.get(source_id)
+            combined = _ledger_values(main_current.get(source_id, {}), reserve_snapshot)
+            if old_source and not _codex_source_extends(combined, _codex_billable_day(old_source)):
+                kept["_coverage_incomplete"] = 1
+                for sid, days in reserve_sources.items():
+                    if hashlib.sha256(str(sid).encode()).hexdigest() == source_id:
+                        days.pop(dk, None)
+                continue
             replacement = main_current.get(source_id)
             if replacement is None:
                 replacement = {"_accounting_version": _CODEX_ACCOUNTING_VERSION,
-                               "_ledger_version": _CODEX_ACCOUNTING_VERSION}
+                               "_ledger_version": _CODEX_ACCOUNTING_VERSION,
+                               "_request_chain": reserve_snapshot.get("_request_chain")}
             # The current v7 event cache is authoritative for this visible source.
             # Replace even at the same accounting version so an incremental
             # response-first backfill can move usage out of the main ledger.
@@ -3873,6 +4094,8 @@ def _codex_migrate_mixed_ledger(main_sources, reserve_sources):
             result = _ledger_values(result, snapshot)
         result["_sources"] = sources
         result["_ledger_version"] = _CODEX_ACCOUNTING_VERSION
+        if kept.get("_coverage_incomplete"):
+            result["_coverage_incomplete"] = 1
         if kept != result:
             stored[dk] = result
             changed = True
@@ -3893,8 +4116,15 @@ def _codex_accounted_days(cache, reserve=False):
                 live[dk] = _ledger_values(live.get(dk, {}), selected)
     tool = "codex_reserve" if reserve else "codex"
     for dk, kept in _load_ledger().get("tools", {}).get(tool, {}).items():
-        if dk not in live or _ledger_day_total(kept) >= _ledger_day_total(live[dk]):
-            live[dk] = kept
+        if (dk not in live or kept.get("_coverage_incomplete")
+                or _ledger_day_total(kept) >= _ledger_day_total(live[dk])):
+            live[dk] = _codex_billable_day(kept) if not reserve else kept
+    if reserve:
+        tools = _load_ledger().get("tools", {})
+        for dk in list(live):
+            if (tools.get("codex", {}).get(dk, {}).get("_coverage_incomplete")
+                    and dk not in tools.get("codex_reserve", {})):
+                live.pop(dk)
     return live
 
 
@@ -4652,6 +4882,14 @@ def _codex_perf_backfill_targets(file_cache, paths, now=None):
 def scan_codex(bounds, cache, local_only=False):
     ledger_touch("codex")
     fc = cache.setdefault("codex", {})
+    # Bootstrap receipts from the previously published cache before parsing,
+    # repricing or changing deduplication. Only exact existing source snapshots
+    # qualify; absent evidence takes the conservative ledger path.
+    if cache.get("_codex_receipt_bootstrap") != _CODEX_ACCOUNTING_VERSION:
+        _, _, old_sources, old_reserve_sources, _, _ = _codex_split_sources(fc)
+        _codex_attach_source_proofs(fc, cache, old_sources, old_reserve_sources, seed=True)
+        cache["_codex_receipt_bootstrap"] = _CODEX_ACCOUNTING_VERSION
+        cache["_dirty"] = True
     if _codex_migrate_event_cache(fc):
         cache["_dirty"] = True
     if (cache.get("_pricing_changed")
@@ -4702,9 +4940,11 @@ def scan_codex(bounds, cache, local_only=False):
         if (event_cache_ready and isinstance(entry, dict)
                 and entry.get("event_cache_size") != previous_event_cache_size):
             cache["_dirty"] = True
+        if (entry and event_cache_ready
+                and entry.get("accounting_version") != _CODEX_ACCOUNTING_VERSION):
+            dedupe_paths.add(f)
         if (not entry or entry.get("sig") != sig
                 or entry.get("parser_version") != _CODEX_PARSER_VERSION
-                or entry.get("accounting_version") != _CODEX_ACCOUNTING_VERSION
                 or not event_cache_ready or f in perf_backfill):
             # Compressed rollouts are immutable snapshots: always parse them whole
             # (offsets would refer to compressed bytes, not records).
@@ -4712,8 +4952,7 @@ def scan_codex(bounds, cache, local_only=False):
             file_id = f"{st.st_dev}:{st.st_ino}"
             append_from = None
             if (isinstance(entry, dict) and f not in perf_backfill and not is_zst
-                    and entry.get("parser_version") == _CODEX_PARSER_VERSION
-                    and entry.get("accounting_version") == _CODEX_ACCOUNTING_VERSION):
+                    and entry.get("parser_version") == _CODEX_PARSER_VERSION):
                 old_offset = int(entry.get("parsed_size", 0) or 0)
                 if (entry.get("file_id") == file_id and old_offset <= complete_offset
                         and entry.get("parsed_guard") == _codex_offset_guard(f, old_offset)
@@ -4930,7 +5169,7 @@ def scan_codex(bounds, cache, local_only=False):
                 drop_count = int(entry.get("drop_count", 0) or 0)
                 dedupe_open = bool(entry.get("dedupe_open"))
                 was_canonical = bool(entry.get("canonical"))
-                if dedupe_open:
+                if dedupe_open or len(entry.get("dedupe_peers") or []) > 1:
                     dedupe_paths.add(f)
                 else:
                     for event in events:
@@ -5022,7 +5261,7 @@ def scan_codex(bounds, cache, local_only=False):
                 entry["dedupe_peers"] = peers
                 dedupe_paths.add(path)
                 cache["_dirty"] = True
-        if len(paths) > 1:
+        if len(paths) > 1 and any(path in dedupe_paths for path in paths):
             seen = set()
             for path in paths:
                 shared_seen[path] = seen
@@ -5048,6 +5287,9 @@ def scan_codex(bounds, cache, local_only=False):
             entry["dedupe_open"] = dedupe_open
             entry["deduped_days"] = deduped_days
             cache["_dirty"] = True
+        if entry.get("accounting_version") != _CODEX_ACCOUNTING_VERSION:
+            entry["accounting_version"] = _CODEX_ACCOUNTING_VERSION
+            cache["_dirty"] = True
 
     for f, entry in fc.items():
         days = entry.get("deduped_days", {}) if f in canonical_fc else {}
@@ -5068,7 +5310,13 @@ def scan_codex(bounds, cache, local_only=False):
 
     (live_days, live_reserve_days, main_sources, reserve_sources,
      main_sessions, reserve_sessions) = _codex_split_sources(canonical_fc)
+    _codex_attach_source_proofs(canonical_fc, cache, main_sources, reserve_sources)
     _codex_migrate_mixed_ledger(main_sources, reserve_sources)
+    # A blocked legacy split must not leak through the live-day fallback.
+    live_reserve_days = {}
+    for days in reserve_sources.values():
+        for dk, day in days.items():
+            live_reserve_days[dk] = _ledger_values(live_reserve_days.get(dk, {}), day)
 
     merged_days = ledger_reconcile("codex", live_days, main_sources)
     merged_reserve_days = ledger_reconcile(
@@ -13219,7 +13467,7 @@ def scan_doubaowork(bounds, cache):
 # Harness 会为同一次调用写 usage chunk 和最终 message。按 session/turn/step
 # 只保留最终 message；异常中断时再用 usage chunk 兜底。
 # 7：经网关选路由组时按 replayState 里真正作答的模型归因。
-_DEEPSEEK_HARNESS_COST_VERSION = 7
+_DEEPSEEK_HARNESS_COST_VERSION = 8
 
 
 def _deepseek_harness_usage_record(item, fallback_model="", fallback_provider="deepseek-official"):
@@ -13279,7 +13527,7 @@ def _deepseek_harness_usage_record(item, fallback_model="", fallback_provider="d
     model = str(model or "deepseek-v4-pro")
     provider = str(provider or "")
     cost = 0.0
-    price = (_deepseek_official_price(model, dt) if provider == "deepseek-official" else None)
+    price = (_deepseek_official_price(model, dt) if provider in ("deepseek-official", "deepseek-account") else None)
     official_cny = price is not None
     if price is None:
         price_id = _pricing_id(model)
@@ -19714,7 +19962,8 @@ def _quota_codex_events(spans, cache=None):
                 if dt is None:
                     continue
                 # The main Codex day ledger excludes Reserve; keep its events out too.
-                if len(row) > 11 and _codex_is_reserve_model(row[11]):
+                if len(row) > 11 and (_codex_is_reserve_model(row[11])
+                                      or _codex_is_unmetered_model(row[11])):
                     continue
                 events.append((int(dt.timestamp()), str(row[1]),
                                int(row[6] or 0) + int(row[8] or 0),

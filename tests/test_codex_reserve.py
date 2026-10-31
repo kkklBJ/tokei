@@ -250,7 +250,19 @@ class CodexLunaReserveTests(unittest.TestCase):
                 _session_meta_line(ts, "resumed"),
                 _token_count_line(ts, usage, usage, _reserve_rl()),
             ])
-            result, _ = self._scan(tmp)
+            result, cache = self._scan(tmp)
+            with mock.patch.object(USAGE, "_codex_days_from_cached_events",
+                                   side_effect=AssertionError("unchanged segments rebuilt")):
+                warm, cache = self._scan(tmp, cache)
+            self.assertEqual(warm["reserve_ranges"], result["reserve_ranges"])
+            later = _ts(now + timedelta(seconds=1))
+            path = Path(tmp) / "sessions" / "rollout-a.jsonl"
+            with path.open("a") as handle:
+                handle.write(_token_usage_record_line(later, "resp-2", usage,
+                                                     thread_id="resumed") + "\n")
+            appended, _ = self._scan(tmp, cache)
+            self.assertEqual(appended["ranges"]["all"]["in"], 120)
+            self.assertEqual(appended["reserve_ranges"]["all"]["in"], 120)
 
         self.assertEqual(result["ranges"]["all"]["in"], 0)
         self.assertEqual(result["reserve_ranges"]["all"]["in"], 120)
@@ -307,7 +319,7 @@ class CodexLunaReserveTests(unittest.TestCase):
         self.assertIsNone(result["limits"])
         self.assertIsNotNone(result["reserve_quota"])
 
-    def test_old_mixed_codex_ledgers_are_replaced_not_added_to_reserve(self):
+    def test_unproven_old_mixed_ledger_is_kept_without_adding_reserve(self):
         for source_aware in (False, True):
             with self.subTest(source_aware=source_aware), tempfile.TemporaryDirectory() as tmp:
                 USAGE._LEDGER_CACHE.update(data=None, dirty=False)
@@ -349,30 +361,21 @@ class CodexLunaReserveTests(unittest.TestCase):
                     "v": USAGE._LEDGER_VERSION,
                     "tools": {"codex": {day_key: stored}},
                 }
+                self._ledger_root = Path(tmp).resolve()  # keep the injected historical ledger
                 result, cache = self._scan(tmp)
 
                 main = result["ranges"]["all"]
                 reserve = result["reserve_ranges"]["all"]
-                self.assertEqual(main["in"], 100)
-                self.assertEqual(reserve["in"], 50)
-                self.assertEqual(main["in"] + reserve["in"], 150)
-                self.assertEqual(main["out"] + reserve["out"], 15)
-                self.assertGreaterEqual(USAGE._CODEX_PARSER_VERSION, 7)
-                self.assertEqual(USAGE._CODEX_ACCOUNTING_VERSION, 7)
-                entry = cache["codex"][str(path.resolve())]
-                self.assertEqual(entry["parser_version"], USAGE._CODEX_PARSER_VERSION)
-                self.assertEqual(entry["accounting_version"], 7)
+                self.assertEqual(main["in"], 150)
+                self.assertEqual(reserve["in"], 0)
+                self.assertEqual(main["out"], 15)
                 ledger = USAGE._load_ledger()["tools"]
-                self.assertEqual(ledger["codex"][day_key]["in"], 100)
-                self.assertEqual(ledger["codex_reserve"][day_key]["in"], 50)
-                self.assertNotIn("gpt-reserve", ledger["codex"][day_key]["models"])
-                self.assertEqual(
-                    set(ledger["codex_reserve"][day_key]["models"]), {"gpt-reserve"})
-                source_id = hashlib.sha256(b"mixed-ledger").hexdigest()
-                for tool in ("codex", "codex_reserve"):
-                    snapshot = ledger[tool][day_key]["_sources"][source_id]
-                    self.assertEqual(snapshot["_accounting_version"], 7)
-                    self.assertEqual(snapshot["_ledger_version"], 7)
+                self.assertEqual(ledger["codex"][day_key]["in"], 150)
+                self.assertTrue(ledger["codex"][day_key]["_coverage_incomplete"])
+                self.assertNotIn(day_key, ledger["codex_reserve"])
+                repeat, _ = self._scan(tmp, cache)
+                self.assertEqual(repeat["ranges"]["all"]["in"], 150)
+                self.assertEqual(repeat["reserve_ranges"]["all"]["in"], 0)
 
     def test_reserve_is_in_daily_wrapped_and_separate_models(self):
         with tempfile.TemporaryDirectory() as tmp:

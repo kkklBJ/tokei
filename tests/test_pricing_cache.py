@@ -239,7 +239,7 @@ class PricingCacheTests(unittest.TestCase):
         """卡片上的单价必须就是算成本用的那个价：没有公开价的按 gpt-5.5 估算，要标出参照。"""
         rows = {row["name"]: row for row in USAGE._format_token_models({
             "gpt-6.1-sol": {"in": 1_000_000, "cost": 2.0},
-            "codex-auto-review": {"in": 1_000_000, "cost": 5.0},
+            "future-unknown-codex": {"in": 1_000_000, "cost": 5.0},
         }, price_model=USAGE._codex_price_model)}
 
         sol = rows["GPT-6.1 Sol"]
@@ -248,11 +248,13 @@ class PricingCacheTests(unittest.TestCase):
         # 10 万 token：避开超过 27.2 万输入时的长上下文加价
         self.assertAlmostEqual(USAGE._codex_estimated_cost("gpt-6.1-sol", 100_000, 0, 0), 0.2)
 
-        review = rows["Codex Auto Review"]
+        review = next(row for name, row in rows.items() if name != "GPT-6.1 Sol")
         self.assertEqual((review["pin"], review["pout"]), (5.0, 30.0))
         self.assertEqual(review["pref"], "GPT-5.5")
-        self.assertAlmostEqual(USAGE._codex_estimated_cost("codex-auto-review", 100_000, 0, 0),
+        self.assertAlmostEqual(USAGE._codex_estimated_cost("future-unknown-codex", 100_000, 0, 0),
                                review["pin"] / 10)
+
+        self.assertEqual(USAGE._codex_estimated_cost("codex-auto-review", 100_000, 0, 0), 0)
 
     def test_terra_61_uses_its_official_price_with_old_or_missing_catalogs(self):
         """New installs and existing user price files must both recognize Terra 6.1."""
