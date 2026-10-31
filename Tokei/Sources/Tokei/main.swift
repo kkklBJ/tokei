@@ -599,6 +599,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func autoFetchPricing() {
         let pricingURL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".tokei/pricing.json")
+        let configURL = pricingURL.deletingLastPathComponent().appendingPathComponent("config.json")
+        if let data = try? Data(contentsOf: configURL),
+           let config = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           config["auto_pricing_enabled"] as? Bool == false { return }
+        if ["0", "false", "off"].contains(
+            ProcessInfo.processInfo.environment["TOKEI_AUTO_PRICING"]?.lowercased() ?? "") { return }
         if let attributes = try? FileManager.default.attributesOfItem(atPath: pricingURL.path),
            let modifiedAt = attributes[.modificationDate] as? Date,
            Date().timeIntervalSince(modifiedAt) < 24 * 3600 {
