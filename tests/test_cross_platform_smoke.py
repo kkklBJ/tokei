@@ -115,13 +115,15 @@ class CrossPlatformSmokeTests(unittest.TestCase):
     def test_json_counts_tokens_writes_sync_snapshot_and_survives_a_second_run(self):
         for attempt in range(2):  # 第二轮走缓存、账本合并与文件锁
             payload = json.loads(self.run_script("--json"))
-            claude = payload["claude"]["ranges"]["today"]
+            # Fixture events may fall before midnight; this checks accounting,
+            # independently of which calendar day the subprocess starts on.
+            claude = payload["claude"]["ranges"]["all"]
             self.assertEqual(claude["in"], 2000, f"run {attempt + 1}")
             self.assertEqual(claude["out"], 450)
             self.assertEqual(claude["cr"], 82_000)
             self.assertEqual(claude["cw"], 2_000)
             self.assertEqual([m["name"] for m in claude["models"]], ["Opus 5.5"])
-            codex = payload["codex"]["ranges"]["today"]
+            codex = payload["codex"]["ranges"]["all"]
             self.assertEqual((codex["in"], codex["cached"], codex["out"]), (2000, 7000, 900))
             self.assertEqual([m["name"] for m in codex["models"]], ["GPT-6 Sol"])
 

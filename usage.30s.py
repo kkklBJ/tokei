@@ -1630,7 +1630,7 @@ def _ledger_values(left, right, subtract=False):
         if key == "_sources":
             continue
         a, b = left.get(key), right.get(key)
-        if key == "_request_chain":
+        if key in ("_request_chain", "_source_aliases"):
             if not subtract:
                 result[key] = b if b is not None else a
         elif key == "perf":
@@ -1709,6 +1709,15 @@ def _ledger_merge_sources(kept, current, tool=None):
         if guarded and source not in sources and "legacy" in sources:
             incomplete = True
             continue
+        aliases = snapshot.get("_source_aliases", {}) if guarded else {}
+        present = {key: value for key, value in aliases.items() if key in sources}
+        if any(not _ledger_same(sources[key], value, skip=("_request_chain",))
+               or not _codex_source_extends(snapshot, value)
+               for key, value in present.items()):
+            incomplete = True
+            continue
+        for key in present:
+            del sources[key]
         if authoritative_codex_source or _ledger_source_preferred(snapshot, sources.get(source)):
             sources[source] = snapshot
     # A fully reconstructed token remainder has no remaining token-priced cost.
@@ -1727,6 +1736,7 @@ def _ledger_merge_sources(kept, current, tool=None):
     for snapshot in sources.values():
         result = _ledger_values(result, snapshot)
     result.pop("_request_chain", None)  # Receipts describe a source, not a day sum.
+    result.pop("_source_aliases", None)
     if incomplete:
         result["_coverage_incomplete"] = 1
     result["_sources"] = sources
@@ -3929,6 +3939,15 @@ def _codex_source_proofs(file_cache, cache):
             key = row[1]
             kept = (ledger.get("codex", {}).get(key, {}).get("_sources", {}).get(source_id)
                     or ledger.get("codex_reserve", {}).get(key, {}).get("_sources", {}).get(source_id) or {})
+            if not kept:
+                # A parser can discover the session ID of a previously path-keyed
+                # source. Its published receipt still proves the same prefix.
+                for path, _entry in entries:
+                    path_id = hashlib.sha256(path.encode()).hexdigest()
+                    kept = (ledger.get("codex", {}).get(key, {}).get("_sources", {}).get(path_id)
+                            or ledger.get("codex_reserve", {}).get(key, {}).get("_sources", {}).get(path_id) or {})
+                    if kept:
+                        break
             prior = kept.get("_request_chain") or {}
             state = states.setdefault(key, {"count": 0, "digest": "00" * 32, "base": None,
                                            "event_digest": "00" * 32, "event_base": None,
@@ -3984,6 +4003,9 @@ def _codex_attach_source_proofs(file_cache, cache, main, reserve, seed=False):
     proofs = _codex_source_proofs(file_cache, cache)
     ledger = _load_ledger().get("tools", {})
     legacy = {}
+    paths_by_sid = {}
+    for path, entry in file_cache.items():
+        paths_by_sid.setdefault(str(entry.get("session_id") or path), []).append(path)
     if seed:
         for path, entry in file_cache.items():
             if not isinstance(entry, dict) or not entry.get("canonical"):
@@ -3998,6 +4020,16 @@ def _codex_attach_source_proofs(file_cache, cache, main, reserve, seed=False):
                 if not proof:
                     continue
                 snapshot["_request_chain"] = proof
+                if not seed:
+                    for path in paths_by_sid.get(sid, []):
+                        if path == sid:
+                            continue
+                        path_id = hashlib.sha256(path.encode()).hexdigest()
+                        previous = ledger.get(tool, {}).get(day_key, {}).get("_sources", {}).get(path_id)
+                        if previous:
+                            # Carry the exact old snapshot so the atomic flush
+                            # also validates against disk before removing its key.
+                            snapshot.setdefault("_source_aliases", {})[path_id] = dict(previous)
                 if not seed:
                     continue
                 if not legacy.get(sid):

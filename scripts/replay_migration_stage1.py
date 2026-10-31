@@ -58,6 +58,33 @@ def digest_path(path):
     return hashlib.sha256(os.path.normcase(os.path.realpath(path)).encode()).hexdigest()
 
 
+def remap_ledger_source_paths(state, paths):
+    """Keep path-based source identities stable when relocating a replay.
+
+    Logical session IDs stay unchanged. Only hashes of exact relocated paths
+    change, matching ledger_reconcile's production identity calculation.
+    """
+    path = state/'ledger.json'
+    ledger = json.loads(path.read_text())
+    identities = {hashlib.sha256(old.encode()).hexdigest():
+                  hashlib.sha256(new.encode()).hexdigest()
+                  for old, new in paths.items()}
+    changed = 0
+    for days in ledger.get('tools', {}).values():
+        for day in days.values():
+            sources = day.get('_sources', {})
+            for old in list(sources):
+                new = identities.get(old, old)
+                if new == old:
+                    continue
+                if new in sources:
+                    raise RuntimeError('Relocated ledger source identity collision')
+                sources[new] = sources.pop(old)
+                changed += 1
+    path.write_text(json.dumps(ledger, separators=(',', ':')))
+    return changed
+
+
 def prepare(snapshot, case, group):
     home = case/'user'
     home.mkdir(parents=True)
@@ -67,6 +94,7 @@ def prepare(snapshot, case, group):
     manifest = json.loads((snapshot/'source-manifest.json').read_text())
     sources = {item['original']: item for item in manifest['sources']}
     mapped = {}
+    all_paths = {}
     for original, entry in cache.get('codex', {}).items():
         marker = '/.codex/'
         if marker not in original or original not in sources:
@@ -90,6 +118,7 @@ def prepare(snapshot, case, group):
             shutil.copyfile(previous, remapped)
             previous.unlink()
         mapped[original] = str(target)
+        all_paths[original] = str(target)
         st = target.stat()
         entry['file_id'] = f'{st.st_dev}:{st.st_ino}'
         entry['sig'] = f'{st.st_mtime_ns}:{st.st_size}'
@@ -98,6 +127,7 @@ def prepare(snapshot, case, group):
             if original not in mapped:
                 target = home/'.codex'/original.split('/.codex/', 1)[1]
                 clone(snapshot/item['snapshot'], target)
+                all_paths[original] = str(target)
     cache['codex'] = {mapped[p]: entry for p, entry in cache.get('codex', {}).items()}
     for entry in cache['codex'].values():
         if 'dedupe_peers' in entry:
@@ -111,6 +141,7 @@ def prepare(snapshot, case, group):
             clone(snapshot/item['snapshot'], target)
             os.utime(target, ns=(item['mtime_ns'],item['mtime_ns']))
             extra_map[item['original']] = str(target)
+        all_paths.update(extra_map)
         def remap(value):
             if isinstance(value, dict):
                 return {extra_map.get(k,k):remap(v) for k,v in value.items()}
@@ -124,6 +155,8 @@ def prepare(snapshot, case, group):
     cache['deepseek_harness'] = {
         str(state/p.split(old_dsh, 1)[1]) if old_dsh in p else p: entry
         for p, entry in cache.get('deepseek_harness', {}).items()}
+    relocated = remap_ledger_source_paths(state, all_paths)
+    print(json.dumps({'relocated_path_source_identities': relocated}), flush=True)
     (state/'cache/scan_cache.json').write_text(json.dumps(cache, separators=(',', ':')))
     config_path = state/'config.json'
     config = json.loads(config_path.read_text()) if config_path.exists() else {}

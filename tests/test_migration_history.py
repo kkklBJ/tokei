@@ -39,6 +39,53 @@ class MigrationHistoryTests(unittest.TestCase):
         self.ledger['tools']['codex'] = {self.day: {**source, '_sources': {self.key: copy.deepcopy(source)}}}
         return self.ledger['tools']['codex'][self.day]
 
+    def test_discovered_session_id_replaces_path_source_once_including_flush(self):
+        self.day = (date.today() - timedelta(days=1)).isoformat()
+        path = str(self.root/'rollout.jsonl')
+        old_key = hashlib.sha256(path.encode()).hexdigest()
+        old = self.snapshot(100)
+        old['_accounting_version'] = old['_ledger_version'] = 8
+        self.ledger['tools']['codex'] = {self.day: {**old, '_sources': {old_key: copy.deepcopy(old)}}}
+        # The published disk has no receipt yet; bootstrap only changes memory.
+        U._save_ledger(self.ledger)
+        def rows(amounts):
+            return [[self.day+f'T00:00:0{i}+00:00', self.day, n, 0, 0, 0,
+                     n, 0, 0, 0, 0, 'paid', f'request-{i}'] for i, n in enumerate(amounts)]
+        size = U._codex_write_event_cache(path, rows([100]))
+        entries = {path: {'canonical': True, 'sig': 'old', 'accounting_version': 8,
+                          'event_count': 1, 'event_cache_size': size}}
+        cache = {}
+        U._codex_attach_source_proofs(entries, cache, {path: {self.day: old}}, {}, seed=True)
+        size = U._codex_write_event_cache(path, rows([100, 50]))
+        entries[path].update(session_id=self.sid, sig='new', event_count=2, event_cache_size=size)
+        current = {self.sid: {self.day: self.snapshot(150)}}
+        U._codex_attach_source_proofs(entries, cache, current, {})
+        result = U.ledger_reconcile('codex', {self.day: self.snapshot(150)}, current)[self.day]
+        self.assertEqual(result['in'], 150)
+        self.assertEqual(set(result['_sources']), {self.key})
+        U.ledger_flush()
+        disk = json.loads((self.root/'ledger.json').read_text())['tools']['codex'][self.day]
+        self.assertEqual(disk['in'], 150)
+        self.assertEqual(set(disk['_sources']), {self.key})
+        self.assertEqual(U._ledger_merge_sources(disk, disk['_sources'], 'codex')['in'], 150)
+
+    def test_unproven_or_concurrently_changed_path_source_blocks_new_identity(self):
+        old_key = hashlib.sha256(b'/old/path').hexdigest()
+        proof = {'count': 1, 'digest': 'ab'*32}
+        for missing_proof, concurrent_change in ((True, False), (False, True)):
+            with self.subTest(missing_proof=missing_proof):
+                old = self.snapshot(100, None if missing_proof else proof)
+                alias = copy.deepcopy(old)
+                if concurrent_change:
+                    old['in'] = 175
+                kept = {**old, '_sources': {old_key: old}}
+                current = self.snapshot(150, {**proof, 'count': 2, 'base': proof['digest']})
+                current['_source_aliases'] = {old_key: alias}
+                result = U._ledger_merge_sources(kept, {self.key: current}, 'codex')
+                self.assertEqual(result['in'], old['in'])
+                self.assertEqual(set(result['_sources']), {old_key})
+                self.assertTrue(result['_coverage_incomplete'])
+
     def test_higher_version_partial_or_larger_unproven_source_keeps_history(self):
         old = self.snapshot(1000); old['_accounting_version'] = 8
         for amount in (400, 1200):
