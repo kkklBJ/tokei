@@ -249,8 +249,8 @@ struct PanelView: View {
             header
             if mode == .quotaHistory {
                 CodexOutputRateView(store: store)
-                QuotaHistoryView(history: store.quotaHistory, onLoad: store.loadQuotaDetail)
                 DailyTokenHistoryView(store: store)
+                QuotaHistoryView(history: store.quotaHistory, onLoad: store.loadQuotaDetail)
             } else if mode == .dashboard {
                 DashboardView(store: store)
             } else if mode == .projects {
@@ -602,7 +602,7 @@ struct PanelView: View {
             UsageCardOrdering.tokens(for: $0.id, usage: usage, range: sel)
         }
         if useWide {
-            EqualHeightGrid(columns: ordered.count == 1 ? 1 : 2) {
+            EqualHeightGrid(columns: 2) {
                 ForEach(ordered) { item in
                     Card(tint: item.tint) { item.content }
                         .id(cardContentIdentity(for: item))
