@@ -156,6 +156,19 @@ struct LocalQuotaHistoryCheck {
                    "Claude should use its overall weekly window without mixing tool quotas")
         try expect(abs(try available(points(cached: true)) - 2) < 1e-9,
                    "cached 5-minute responses should not become new observations every minute")
+        var jittered = original
+        for i in jittered.indices {
+            jittered[i].codexWeekResetAt = base + 7 * 86400 + (i % 3 - 1) * 2
+            jittered[i].claudeWeekResetAt = base + 7 * 86400 + (i % 3 - 1) * 2
+        }
+        try expect(abs(try available(jittered) - 2) < 1e-9,
+                   "countdown jitter must not make the six-hour rate report a quota reset")
+        try expect(abs(try available(jittered, tool: .claude) - 1) < 1e-9,
+                   "both quota tools use the same reset jitter rule")
+        jittered = original
+        jittered[180].codexWeekResetAt = base + 7 * 86400 + 392
+        try expect(abs(try available(jittered) - 2) < 1e-9,
+                   "brief reset corrections do not invalidate otherwise verified six-hour observations")
         let partialEnd = Array(original.dropLast(5))
         try expect(abs(try available(partialEnd) - 2) < 1e-9,
                    "the denominator should use actual observation times, not assume six full hours")
@@ -172,7 +185,7 @@ struct LocalQuotaHistoryCheck {
 
         changed = original
         for i in 180...360 { changed[i].codexWeekResetAt = base + 8 * 86400 }
-        try unavailable(changed, "重置") // Detect the identity change even when remaining falls.
+        try unavailable(changed, "周期边界") // A metadata change without recovery does not prove a reset.
         for i in 180...360 { changed[i].codexWeekRemaining = 100 }
         try unavailable(changed, "重置")
 

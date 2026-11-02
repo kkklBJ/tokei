@@ -22,6 +22,33 @@ private func check(_ condition: @autoclosure () -> Bool, _ message: String) thro
         try check(valid.consumed == 10 && valid.observations == 2 && valid.segments == 1, "same day verified drop")
         let repeats = rows([point(600, 80), point(601, 80, read: 600), point(605, 70), point(606, 70, read: 605)])[0]
         try check(repeats.consumed == 10 && repeats.observations == 2 && repeats.segments == 1, "cached responses do not extend coverage")
+        let jitter = rows([point(600, 80), point(605, 78, cycle: reset + 1),
+                           point(610, 75, cycle: reset - 1), point(615, 72, cycle: reset + 120),
+                           point(620, 70, cycle: reset - 120)])[0]
+        try check(jitter.consumed == 10 && jitter.refills == 0 && jitter.segments == 4,
+                  "reset countdown jitter is not a new cycle and must not hide daily drops")
+        let correction = rows([point(600, 80), point(605, 78),
+                               point(610, 75, cycle: reset + 392), point(615, 70)])[0]
+        try check(correction.consumed == 10 && correction.refills == 0,
+                  "fresh reset correction without quota recovery stays in the established cycle")
+        let recovery = rows([point(600, 20), point(605, 100, cycle: reset + 60),
+                             point(610, 95, cycle: reset + 60)])[0]
+        try check(recovery.refills == 1 && recovery.consumed == 5,
+                  "a quota recovery with a changed reset must not be merged as jitter")
+        let expiredReset = base + 605 * 60
+        let boundary = rows([point(600, 20, cycle: expiredReset),
+                             point(606, 19, cycle: expiredReset + 120)])[0]
+        try check(boundary.refills == 1 && boundary.consumed == 0,
+                  "crossing the established reset is a boundary even within jitter tolerance")
+        let drift = rows((0...7).map { point(600 + $0 * 5, 80 - Double($0), cycle: reset + $0 * 100) })[0]
+        try check(drift.refills == 0 && drift.segments == 6 && !drift.isComplete, "small adjacent changes cannot walk the established anchor without bound")
+        let distant = rows([point(600, 80), point(605, 78), point(620, 75, cycle: reset + 392)])[0]
+        try check(distant.refills == 0 && distant.consumed == 2 && !distant.isComplete,
+                  "a reset correction after an observation gap is not assumed continuous")
+        let unknownBoundary = rows([point(600, 80), point(605, 78),
+                                    point(610, 75, cycle: reset + 86400)])[0]
+        try check(unknownBoundary.refills == 0 && unknownBoundary.consumed == 2 && !unknownBoundary.isComplete,
+                  "metadata changes alone cannot prove a quota refill or bridge a consumption interval")
         let cycles = rows([point(600, 80), point(605, 70), point(610, 100, cycle: reset + 86400), point(615, 95, cycle: reset + 86400)])[0]
         try check(cycles.consumed == 15 && cycles.refills == 1, "separate cycles retain both drops without netting reset")
         let cross = rows([point(1430, 80), point(1450, 70)])

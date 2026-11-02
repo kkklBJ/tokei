@@ -69,7 +69,7 @@ struct QuotaDailyConsumption: Identifiable {
     var window: String
     /// 当天所有下降量之和。回满、滚动窗口里旧用量过期造成的上升都不抵扣。
     var consumed: Double
-    /// 当天回满的次数（一次上升至少 `refillThreshold` 个百分点才算）。
+    /// 有额度回升或跨已知到期点支持的周期切换次数。
     var refills: Int
     /// 这天的数说得准。采样空档跨过零点、期间又掉了额度时，说不清掉在哪天，
     /// 界面标「约」；空档里额度没动就不影响。
@@ -270,9 +270,15 @@ struct QuotaHistoryProjection {
         // Include the preceding observation when validating the starting anchor;
         // a spike exactly on the six-hour boundary must not become consumption.
         let validation = readings[max(0, firstIndex - 1)...]
+        let cycleReset = readings[max(0, firstIndex - 1)].resetAt
         for (previous, current) in zip(validation, validation.dropFirst()) {
-            guard previous.resetAt == current.resetAt else {
-                return .unavailable("近 6 小时跨越额度重置") // l10n-ignore: localized at presentation
+            guard sameWeeklyCycle(previousReset: cycleReset, reset: current.resetAt,
+                                  previousAt: previous.timestamp, at: current.timestamp,
+                                  previousRemaining: previous.remaining, remaining: current.remaining) else {
+                if current.timestamp >= cycleReset || isRecovery(from: previous.remaining, to: current.remaining) {
+                    return .unavailable("近 6 小时跨越额度重置") // l10n-ignore: localized at presentation
+                }
+                return .unavailable("额度周期边界无法确认") // l10n-ignore: localized at presentation
             }
             guard current.remaining <= previous.remaining + 1e-9 else {
                 return .unavailable("检测到同周期额度回跳") // l10n-ignore: localized at presentation
@@ -326,21 +332,27 @@ struct QuotaHistoryProjection {
         return increase >= 10 || (remaining == 100 && increase >= 0.05)
     }
 
-    /// 按本地自然日汇总每个窗口剩余额度的下降量，新 → 旧（issue #85）。
-    ///
-    /// 只用本机已有的分钟快照，不多发任何请求。同一窗口相邻两个快照之间：下降记为
-    /// 消耗，记在后一个快照所在的那天；上升不抵扣（Claude 周额度是滚动窗口，旧用量
-    /// 过期时剩余会慢慢回升，那不是「没用」），一次升够 `refillThreshold` 才算回满。
-    ///
-    /// 什么时候标「约」：只有真说不清归属时。夜里不用 Claude 时它的额度读数会过期、
-    /// 不留快照，这种空档里额度没动就谈不上归错天；只有空档跨过零点、期间又确实掉了
-    /// 额度，并且落在离当天开头 / 结尾超过 `edgeTolerance` 的位置，才标两边中受影响的
-    /// 那天。另外最早那天之前的用量本来就没记录，它开头缺采样时也标「约」。
-    /// Daily observed drops, using reading times and known weekly cycles.
-    /// Unattributable cross-midnight changes never enter a daily subtotal.
+    /// Reset countdowns may vary by seconds for the same weekly window. Keep
+    /// the established anchor (not a chain of adjacent corrections), and never
+    /// merge across its expiry or a quota recovery. The bounds mirror the
+    /// collector's 120-second jitter / 10-minute fresh-correction policy.
+    private static func sameWeeklyCycle(
+        previousReset: Int, reset: Int, previousAt: Int, at: Int,
+        previousRemaining: Double, remaining: Double
+    ) -> Bool {
+        guard at < previousReset else { return false }
+        if reset == previousReset { return true }
+        guard !isRecovery(from: previousRemaining, to: remaining) else { return false }
+        let difference = abs(Double(reset) - Double(previousReset))
+        return difference <= 120 || (difference <= 600 && at - previousAt <= 600
+                                    && remaining <= previousRemaining)
+    }
+
+    /// Daily observed drops within a known weekly cycle. Reset corrections do
+    /// not drop valid same-day differences; cross-midnight changes stay separate.
     static func dailyConsumption(
         from points: [QuotaHistoryPoint], tool: QuotaHistoryTool,
-        calendar: Calendar = .current, refillThreshold: Double = 10,
+        calendar: Calendar = .current,
         edgeTolerance: TimeInterval = 6 * 60, now: Date = Date()
     ) -> [QuotaDailyConsumption] {
         struct Day {
@@ -408,21 +420,32 @@ struct QuotaHistoryProjection {
             }
             seen.insert(at)
             day.observations += 1; day.first = min(day.first, at); day.last = max(day.last, at)
+            var cycleReset = reset
             if let prior = previous {
                 let priorDay = start(prior.at)
-                if prior.reset != reset {
-                    day.refills += 1 // known cycle change, not a rise threshold
+                if !sameWeeklyCycle(previousReset: prior.reset, reset: reset,
+                                    previousAt: prior.at, at: at,
+                                    previousRemaining: prior.value, remaining: value) {
+                    if at >= prior.reset || isRecovery(from: prior.value, to: value) {
+                        day.refills += 1
+                    } else {
+                        // A changed reset without boundary/recovery evidence is
+                        // uncertain, not proof that the quota actually reset.
+                        day.uncertain = true
+                    }
                 } else if priorDay == dayKey {
+                    cycleReset = prior.reset
                     day.segments += 1
                     day.consumed += max(0, prior.value - value)
                     if at - prior.at > 10 * 60 || value > prior.value { day.uncertain = true }
                 } else {
+                    cycleReset = prior.reset
                     day.unassigned += max(0, prior.value - value)
                     day.uncertain = true
                     days[priorDay]?.uncertain = true
                 }
             }
-            previous = Reading(at: at, value: value, reset: reset)
+            previous = Reading(at: at, value: value, reset: cycleReset)
             days[dayKey] = day
         }
         return days.map { key, day in

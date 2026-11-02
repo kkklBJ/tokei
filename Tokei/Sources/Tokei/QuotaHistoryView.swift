@@ -143,54 +143,7 @@ struct QuotaHistoryView: View {
         let window = tool == .codex ? tool.windowNames[0] : tool.windowNames[1]
         let rows = Array(daily.filter { $0.window == window }.prefix(7))
         if !rows.isEmpty {
-            let largest = max(rows.map(\.consumed).max() ?? 0, 0.1)
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(L("最近 7 天 · 已观测额度下降"))
-                        .font(.system(size: Theme.fontSize(12), weight: .bold))
-                        .foregroundStyle(Theme.tPrimary)
-                    Text(L(window))
-                        .font(.system(size: Theme.fontSize(9.5), weight: .semibold))
-                        .foregroundStyle(tool.tint)
-                }
-                ForEach(rows) { row in
-                    HStack(spacing: 8) {
-                        Text(Calendar.current.isDateInToday(row.dayStart)
-                             ? L("今天") : Self.dayFormatter.string(from: row.dayStart))
-                            .font(.system(size: Theme.fontSize(9.5), design: .monospaced))
-                            .foregroundStyle(Theme.tTertiary)
-                            .frame(width: 40, alignment: .leading)
-                        GeometryReader { proxy in
-                            Capsule()
-                                .fill(seriesColor(for: row.window).opacity(row.isComplete ? 0.85 : 0.4))
-                                .frame(width: max(2, proxy.size.width * CGFloat(row.consumed / largest)))
-                        }
-                        .frame(width: 96, height: 7)
-                        Text(row.segments == 0 ? L("等待有效观测") :
-                             (row.isComplete ? String(format: "%.1f pp", row.consumed)
-                              : L("约 %@", String(format: "%.1f pp", row.consumed))))
-                            .font(.system(size: Theme.fontSize(10.5), weight: .semibold, design: .monospaced))
-                            .foregroundStyle(Theme.tPrimary)
-                            .frame(width: 64, alignment: .trailing)
-                        if row.refills > 0 {
-                            Text(L("周期切换 ×%@", row.refills))
-                                .font(.system(size: Theme.fontSize(9)))
-                                .foregroundStyle(Theme.tTertiary)
-                        }
-                        Spacer()
-                    }
-                    Text(L("有效观测 %@ 次 · 可归属片段 %@ 段", row.observations, row.segments))
-                        .font(.system(size: Theme.fontSize(9))).foregroundStyle(Theme.tTertiary)
-                    if row.unassignedDrop > 0 {
-                        Text(L("跨日观测下降 %@ 个百分点，无法分配日期", String(format: "%.1f", row.unassignedDrop)))
-                            .font(.system(size: Theme.fontSize(9))).foregroundStyle(Theme.tTertiary)
-                    }
-                    if row.legacyReference > 0 {
-                        Text(L("旧快照参考：约 %@ 个百分点（未计入小计）", String(format: "%.1f", row.legacyReference)))
-                            .font(.system(size: Theme.fontSize(9))).foregroundStyle(Theme.tTertiary)
-                    }
-                }
-            }
+            QuotaDailyConsumptionView(rows: rows, tint: seriesColor(for: window))
         }
     }
 
@@ -998,6 +951,95 @@ private struct QuotaDailyChart: View {
         formatter.dateFormat = "yyyy-MM-dd"
         return formatter
     }()
+}
+
+private struct QuotaDailyConsumptionView: View {
+    let rows: [QuotaDailyConsumption]
+    let tint: Color
+    @State private var showDetails = false
+
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd"
+        return formatter
+    }()
+
+    var body: some View {
+        let largest = max(rows.map(\.consumed).max() ?? 0, 0.1)
+        Card(tint: tint) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(L("每日额度消耗"))
+                        .font(.system(size: Theme.fontSize(12), weight: .bold))
+                        .foregroundStyle(Theme.tPrimary)
+                    Spacer()
+                    Text(L("最近 7 天 · 周额度"))
+                        .font(.system(size: Theme.fontSize(9.5)))
+                        .foregroundStyle(Theme.tTertiary)
+                }
+                ForEach(rows) { row in
+                    HStack(spacing: 12) {
+                        Text(dayLabel(row))
+                            .font(.system(size: Theme.fontSize(10), design: .monospaced))
+                            .foregroundStyle(Theme.tSecondary)
+                            .frame(width: 42, alignment: .leading)
+                        GeometryReader { proxy in
+                            Capsule().fill(tint.opacity(0.10))
+                            Capsule().fill(tint.opacity(row.isComplete ? 0.85 : 0.55))
+                                .frame(width: proxy.size.width * CGFloat(row.consumed / largest))
+                        }
+                        .frame(height: 7)
+                        Text(consumptionLabel(row))
+                            .font(.system(size: Theme.fontSize(10.5), weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(row.segments > 0 ? Theme.tPrimary : Theme.tTertiary)
+                            .fixedSize()
+                    }
+                    .frame(height: 22)
+                }
+                DisclosureGroup(isExpanded: $showDetails) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(rows) { row in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(dayLabel(row)).foregroundStyle(Theme.tSecondary)
+                                    Spacer(minLength: 8)
+                                    Text(L("有效观测 %@ 次 · 可归属片段 %@ 段", row.observations, row.segments))
+                                }
+                                if row.refills > 0 {
+                                    Text(L("周期切换 ×%@", row.refills))
+                                }
+                                if row.unassignedDrop > 0 {
+                                    Text(L("跨日观测下降 %@ 个百分点，无法分配日期", String(format: "%.1f", row.unassignedDrop)))
+                                }
+                                if row.legacyReference > 0 {
+                                    Text(L("旧快照参考：约 %@ 个百分点（未计入小计）", String(format: "%.1f", row.legacyReference)))
+                                }
+                            }
+                        }
+                    }
+                    .padding(.top, 8)
+                    .font(.system(size: Theme.fontSize(9)))
+                    .foregroundStyle(Theme.tTertiary)
+                } label: {
+                    Text(L("观测详情"))
+                        .font(.system(size: Theme.fontSize(9.5)))
+                        .foregroundStyle(Theme.tSecondary)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func dayLabel(_ row: QuotaDailyConsumption) -> String {
+        Calendar.current.isDateInToday(row.dayStart) ? L("今天") : Self.dayFormatter.string(from: row.dayStart)
+    }
+
+    private func consumptionLabel(_ row: QuotaDailyConsumption) -> String {
+        guard row.segments > 0 else { return L("等待有效观测") }
+        let value = L("%@ 个百分点", String(format: "%.1f", row.consumed))
+        return row.isComplete ? value : L("约 %@", value)
+    }
 }
 
 /// Owns hover state so pointer movement redraws only the chart, not the parent

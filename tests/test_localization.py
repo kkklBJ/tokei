@@ -43,6 +43,7 @@ DYNAMIC_KEYS = {
     '检测到读数时间回退',
     '等待有效额度读数',
     '近 6 小时跨越额度重置',
+    '额度周期边界无法确认',
     '额度读数已过期或时间异常',
 
     # SyncManager.PeerLoadStage 的原始值，显示时 L(stage.rawValue)

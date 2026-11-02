@@ -673,7 +673,6 @@
 "暂无法计算" = "Currently unavailable";
 "更新暂不可用，当前显示上次数据。" = "Refresh unavailable; showing the previous result.";
 "最新额度读数已过期" = "The latest quota reading is stale";
-"最近 7 天 · 已观测额度下降" = "Last 7 days · Observed quota decreases";
 "有效观测 %@ 次 · 可归属片段 %@ 段" = "%@ valid observations · %@ attributable intervals";
 "有效读数尚未覆盖近 6 小时" = "Valid readings do not yet cover the last 6 hours";
 "有效额度读数中断" = "Gap in valid quota readings";
@@ -709,3 +708,9 @@
 "额度读数已过期或时间异常" = "Quota reading is stale or has an invalid timestamp";
 
 "不足 7 天表示周期边界发生了提前调整，不一定代表额度已回满；长度不同不能直接比较。" = "Cycles shorter than 7 days indicate an earlier boundary adjustment, which does not necessarily mean quota refilled. Different lengths cannot be compared directly.";
+
+"每日额度消耗" = "Daily quota consumption";
+"最近 7 天 · 周额度" = "Last 7 days · Weekly quota";
+"%@ 个百分点" = "%@ percentage points";
+"观测详情" = "Observation details";
+"额度周期边界无法确认" = "Cannot confirm quota cycle boundaries";
