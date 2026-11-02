@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# TOKEI_COLLECTOR_REVISION=15
+# TOKEI_COLLECTOR_REVISION=16
 # <bitbar.title>AI Usage Bar</bitbar.title>
 # <bitbar.version>v0.1</bitbar.version>
 # <bitbar.author>local</bitbar.author>
@@ -19850,7 +19850,7 @@ def _codex_output_rate_identity(cache=None):
                         {key: entry.get(key) for key in (
                             "sig", "session_id", "forked_from_id", "canonical", "dedupe_peers",
                             "drop_count", "event_count", "event_cache_size", "parsed_size", "parsed_guard")}])
-    return hashlib.sha256(json.dumps(["local", "request_output_v1", 1, entries],
+    return hashlib.sha256(json.dumps(["local", "request_output_v1", 2, entries],
                          sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
@@ -19862,11 +19862,14 @@ def _codex_speed_value(output, reasoning, millis):
     return {"tokens": output, "milliseconds": millis}
 
 
-def _iter_codex_speed_records(path, end_offset, budget=None):
+_CODEX_SPEED_READ_BUDGET = 120 * 1024 * 1024
+
+
+def _iter_codex_speed_records(path, end_offset, budget=None, start_offset=0):
     """Read timing metadata only; bound memory even for image and tool-output lines."""
     limit = 64 * 1024
-    offset = 0
-    budget = {"remaining": 120 * 1024 * 1024} if budget is None else budget
+    offset = start_offset
+    budget = {"remaining": _CODEX_SPEED_READ_BUDGET} if budget is None else budget
     import io
     with _open_codex_rollout(path) as source:
         # Plain rollouts are opened unbuffered for incremental collection.
@@ -19882,6 +19885,15 @@ def _iter_codex_speed_records(path, end_offset, budget=None):
             offset += len(raw)
             budget["remaining"] -= len(raw)
             return raw
+        if start_offset:
+            handle.seek(start_offset)
+            # The tail can begin inside a JSON record. Drop that physical line
+            # and invalidate context; never infer timing across the clipped edge.
+            while budget["remaining"] > 0 and offset < end_offset:
+                raw = read_line()
+                if not raw or raw.endswith(b"\n"):
+                    break
+            yield None, None, None, None, None
         while end_offset is None or offset < end_offset:
             if budget["remaining"] <= 0:
                 yield None, None, None, None, None
@@ -19941,8 +19953,14 @@ def _codex_request_timings(path, entry, now, budget=None):
     guard = entry.get("parsed_guard")
     if not compressed and guard and _codex_offset_guard(path, boundary) != guard:
         raise ValueError("rollout changed after collection")
+    budget = {"remaining": _CODEX_SPEED_READ_BUDGET} if budget is None else budget
+    if budget["remaining"] <= 0:
+        return {}, {}, True
+    # Plain logs support a bounded recent tail. Compressed logs remain streamed
+    # from the start because their physical offsets are not decoded offsets.
+    start_offset = 0 if compressed else max(0, boundary - budget["remaining"])
     turns, by_id, by_event = {}, {}, {}
-    partial = False
+    partial = start_offset > 0
     turn_id = None
     agent_path = None
     last_input = None
@@ -19960,7 +19978,7 @@ def _codex_request_timings(path, entry, now, budget=None):
         if turn_id in turns:
             turns[turn_id]["unsafe"] = True
 
-    for ts, root, kind, role, obj in _iter_codex_speed_records(path, boundary, budget):
+    for ts, root, kind, role, obj in _iter_codex_speed_records(path, boundary, budget, start_offset):
         if ts is None:
             partial = True
             interrupt_turn()
@@ -20158,7 +20176,8 @@ def build_codex_output_rate(period="1h", now_epoch=None, _cache=None):
             active_sessions.add(entry.get("session_id") or path)
 
     buckets = {}
-    budget = {"remaining": 120 * 1024 * 1024}
+    budget = {"remaining": _CODEX_SPEED_READ_BUDGET}
+    timing_jobs = []
     seen_by_session = {}
     for path, entry in sorted(entries.items()):
         session = entry.get("session_id") or path
@@ -20207,25 +20226,43 @@ def build_codex_output_rate(period="1h", now_epoch=None, _cache=None):
         except (OSError, TypeError, ValueError):
             result["partial"] = True
         if selected:
-            try:
-                by_id, by_event, partial = _codex_request_timings(path, entry, now, budget)
-                result["partial"] = result["partial"] or partial
-                for index, (ts, row, response_id, model) in enumerate(selected):
-                    timing = by_id.get(response_id) if response_id else None
-                    timing = timing or by_event.get((ts, tuple(row[6:10])))
-                    if timing is None:
-                        continue
-                    if timing["usage"] != tuple(row[6:10]) or by_event.get((ts, tuple(row[6:10]))) is not timing:
-                        result["partial"] = True
-                        continue
-                    speed = _codex_speed_value(int(row[8] or 0), int(row[9] or 0), timing["milliseconds"])
-                    if speed:
-                        identity = f"{session}:{response_id or (path, ts, index)}"
-                        result["samples"].append({"id": hashlib.sha256(identity.encode()).hexdigest(),
-                                                  "timestamp": ts, "model": model,
-                                                  "timing": timing["timing"], **speed})
-            except (OSError, TypeError, ValueError, json.JSONDecodeError):
-                result["partial"] = True
+            timing_jobs.append((path, entry, session, selected))
+
+    def timing_size(job):
+        try:
+            return os.path.getsize(job[0])
+        except OSError:
+            return 0
+
+    # Keep committed-event deduplication in accounting order above. Timing reads
+    # have their own schedule: complete small sources first, reserve a fair share
+    # for every remaining source, and redistribute unused shares. One large log
+    # must not consume the whole budget before other models get any timing data.
+    timing_jobs.sort(key=lambda job: (timing_size(job), job[0]))
+    for job_index, (path, entry, session, selected) in enumerate(timing_jobs):
+        allowance = budget["remaining"] // (len(timing_jobs) - job_index)
+        file_budget = {"remaining": allowance}
+        try:
+            by_id, by_event, partial = _codex_request_timings(path, entry, now, file_budget)
+            result["partial"] = result["partial"] or partial
+            for index, (ts, row, response_id, model) in enumerate(selected):
+                timing = by_id.get(response_id) if response_id else None
+                timing = timing or by_event.get((ts, tuple(row[6:10])))
+                if timing is None:
+                    continue
+                if timing["usage"] != tuple(row[6:10]) or by_event.get((ts, tuple(row[6:10]))) is not timing:
+                    result["partial"] = True
+                    continue
+                speed = _codex_speed_value(int(row[8] or 0), int(row[9] or 0), timing["milliseconds"])
+                if speed:
+                    identity = f"{session}:{response_id or (path, ts, index)}"
+                    result["samples"].append({"id": hashlib.sha256(identity.encode()).hexdigest(),
+                                              "timestamp": ts, "model": model,
+                                              "timing": timing["timing"], **speed})
+        except (OSError, TypeError, ValueError, json.JSONDecodeError):
+            result["partial"] = True
+        finally:
+            budget["remaining"] -= allowance - file_budget["remaining"]
     result["samples"].sort(key=lambda sample: (sample["timestamp"], sample["id"]))
     result["points"] = [{"timestamp": ts, "model": model, "output": output}
                         for (ts, model), output in sorted(buckets.items())]

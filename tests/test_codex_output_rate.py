@@ -102,6 +102,61 @@ class CodexOutputRateTests(unittest.TestCase):
         self.assertEqual(rows[0][1:3], ('response_item', 'function_call_output'))
         self.assertLess(raw.reads, 16, 'Raw reads must scale with chunks, not bytes')
 
+    def test_large_earlier_source_cannot_starve_another_model(self):
+        large = self.add('a-large', [self.event(self.minute, 1000, 'openai/gpt-6.1-sol', 'sol')])
+        content = Path(large).read_bytes()
+        noise = json.dumps(self.native(self.minute - 10, 'response_item',
+                                      type='function_call_output', output='x' * 16000)).encode() + b'\n'
+        Path(large).write_bytes(noise + content)
+        self.cache['codex'][large]['parsed_size'] = Path(large).stat().st_size
+        self.add('z-small', [self.event(self.minute, 500, 'openai/gpt-6.1-terra', 'terra')])
+        original = USAGE._codex_request_timings
+        spent = []
+        def timing(path, entry, now, budget):
+            before = budget['remaining']
+            result = original(path, entry, now, budget)
+            spent.append(before - budget['remaining'])
+            return result
+        with mock.patch.object(USAGE, '_CODEX_SPEED_READ_BUDGET', 4096), \
+             mock.patch.object(USAGE, '_codex_request_timings', side_effect=timing):
+            result = self.build()
+        self.assertEqual({x['model'] for x in result['samples']},
+                         {'openai/gpt-6.1-sol', 'openai/gpt-6.1-terra'})
+        self.assertEqual(sum(x['output'] for x in result['points']), 1500)
+        self.assertLessEqual(sum(spent), 4096, 'All sources share one decoded-read budget')
+        self.assertTrue(result['partial'])
+
+    def test_compressed_timing_stream_keeps_decoded_budget_and_never_seeks(self):
+        from test_codex_zstd_rollout import _zstd_compress
+        original = self.add('compressed.jsonl.zst', [self.event(self.minute, 500)])
+        content = Path(original).read_bytes()
+        noise = json.dumps(self.native(self.minute - 10, 'response_item',
+                                      type='function_call_output', output='x' * 16000)).encode() + b'\n'
+        encoded = _zstd_compress(noise + content)
+        if encoded is None:
+            self.skipTest('no existing zstd encoder')
+        Path(original).write_bytes(encoded)
+        stat = Path(original).stat()
+        self.cache['codex'][original]['sig'] = f'{stat.st_mtime_ns}:{stat.st_size}'
+        self.assertEqual(len(self.build()['samples']), 1)
+        # Physical compressed size is tiny; the limit must apply after decoding.
+        with mock.patch.object(USAGE, '_CODEX_SPEED_READ_BUDGET', 2048):
+            result = self.build()
+        self.assertEqual(result['samples'], [])
+        self.assertEqual(result['points'][0]['output'], 500)
+        self.assertTrue(result['partial'])
+
+    def test_tail_without_request_start_does_not_invent_speed(self):
+        path, records = self.single(500)
+        records.insert(1, self.native(self.minute - 1, 'response_item',
+                                     type='function_call_output', output='x' * 16000))
+        self.rollout(path, records)
+        with mock.patch.object(USAGE, '_CODEX_SPEED_READ_BUDGET', 2048):
+            result = self.build()
+        self.assertEqual(result['samples'], [])
+        self.assertEqual(result['points'][0]['output'], 500)
+        self.assertTrue(result['partial'])
+
     def test_counts_only_output_by_completion_minute_and_model(self):
         self.add("a", [
             self.event(self.minute - 60 * 60, 999),
