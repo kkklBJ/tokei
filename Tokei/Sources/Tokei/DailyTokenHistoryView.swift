@@ -107,6 +107,7 @@ struct DailyTokenHistoryView: View {
                     .foregroundStyle(Theme.tTertiary)
             }
         }
+        .transaction { $0.animation = nil }
         .chartXAxis {
             AxisMarks(values: .stride(by: .day, count: max(days / 6, 1))) { _ in
                 AxisValueLabel(format: .dateTime.month(.twoDigits).day(.twoDigits))
@@ -130,9 +131,10 @@ struct DailyTokenHistoryView: View {
                         case .active(let location):
                             guard plot.contains(location),
                                   let date: Date = proxy.value(atX: location.x - plot.minX)
-                            else { hover = nil; return }
-                            hover = points.first { Calendar.current.isDate($0.date, inSameDayAs: date) }
-                        case .ended: hover = nil
+                            else { if hover != nil { hover = nil }; return }
+                            let next = points.first { Calendar.current.isDate($0.date, inSameDayAs: date) }
+                            if hover?.key != next?.key { hover = next }
+                        case .ended: if hover != nil { hover = nil }
                         }
                     }
             }

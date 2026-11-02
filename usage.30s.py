@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# TOKEI_COLLECTOR_REVISION=14
+# TOKEI_COLLECTOR_REVISION=15
 # <bitbar.title>AI Usage Bar</bitbar.title>
 # <bitbar.version>v0.1</bitbar.version>
 # <bitbar.author>local</bitbar.author>
@@ -19867,7 +19867,12 @@ def _iter_codex_speed_records(path, end_offset, budget=None):
     limit = 64 * 1024
     offset = 0
     budget = {"remaining": 120 * 1024 * 1024} if budget is None else budget
-    with _open_codex_rollout(path) as handle:
+    import io
+    with _open_codex_rollout(path) as source:
+        # Plain rollouts are opened unbuffered for incremental collection.
+        # RawIOBase.readline would issue a read per byte here; use bounded
+        # buffering for timing scans while keeping the published read limit.
+        handle = io.BufferedReader(source, buffer_size=limit) if isinstance(source, io.RawIOBase) else source
         def read_line():
             nonlocal offset
             count = min(limit, budget["remaining"])

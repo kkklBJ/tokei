@@ -1,5 +1,6 @@
 import copy
 import hashlib
+import io
 import json
 import subprocess
 import tempfile
@@ -77,6 +78,29 @@ class CodexOutputRateTests(unittest.TestCase):
 
     def build(self, period="1h"):
         return USAGE.build_codex_output_rate(period, self.now, _cache=self.cache)
+
+    def test_speed_reader_batches_raw_reads(self):
+        content = json.dumps({'timestamp': '2026-10-23T00:00:00Z', 'type': 'response_item',
+                              'payload': {'type': 'function_call_output', 'output': 'x' * 8192}}).encode() + b'\n'
+        class Raw(io.RawIOBase):
+            def __init__(self):
+                self.inner = io.BytesIO(content)
+                self.reads = 0
+            def readable(self): return True
+            def read(self, size=-1):
+                self.reads += 1
+                return self.inner.read(size)
+            def readinto(self, buffer):
+                self.reads += 1
+                data = self.inner.read(len(buffer))
+                buffer[:len(data)] = data
+                return len(data)
+        raw = Raw()
+        with mock.patch.object(USAGE, '_open_codex_rollout', return_value=raw):
+            rows = list(USAGE._iter_codex_speed_records('synthetic', len(content)))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][1:3], ('response_item', 'function_call_output'))
+        self.assertLess(raw.reads, 16, 'Raw reads must scale with chunks, not bytes')
 
     def test_counts_only_output_by_completion_minute_and_model(self):
         self.add("a", [

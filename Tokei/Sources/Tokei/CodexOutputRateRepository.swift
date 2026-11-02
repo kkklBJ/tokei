@@ -14,7 +14,7 @@ final class CodexOutputRateRepository: ObservableObject {
     private var checkedAt: Date?
     private var attemptedAt: Date?
     private var inFlight = false
-    private var generation = 0
+    private var analyzedAt: Date?
     private var pending: CodexOutputSpan?
 
     init(run: @escaping Runner, clock: @escaping () -> Date = Date.init,
@@ -40,7 +40,7 @@ final class CodexOutputRateRepository: ObservableObject {
     func load(_ span: CodexOutputSpan, force: Bool = false) {
         let now = clock()
         if inFlight {
-            if force { generation += 1; pending = span }
+            if force { pending = span }
             return
         }
         // A partial/error result is retried on refresh or after a short
@@ -52,34 +52,41 @@ final class CodexOutputRateRepository: ObservableObject {
            (0..<60).contains(now.timeIntervalSince(checkedAt)) { return }
         inFlight = true
         attemptedAt = now
-        let token = generation
+        let lastAnalysis = analyzedAt
         let previous = payload
         work {
             let identity = self.run(["--codex-output-rate-identity"])
                 .flatMap { String(data: $0, encoding: .utf8) }?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let result: CodexOutputRatePayload?
+            var analyzed = false
+            let retryPartial = force && now.timeIntervalSince(lastAnalysis ?? .distantPast) >= 60
             if let identity, !identity.isEmpty, let previous, previous.identity == identity,
-               previous.ready, (!previous.partial || !force), self.covers(previous, now: now) {
+               previous.ready, (!previous.partial || !retryPartial), self.covers(previous, now: now) {
                 result = previous
-            } else if let identity, !identity.isEmpty,
-                      let data = self.run(["--codex-output-rate", "--period", "analysis"]),
-                      let decoded = try? JSONDecoder().decode(CodexOutputRatePayload.self, from: data),
-                      decoded.isCompatible, decoded.identity == identity {
-                result = decoded
+            } else if let identity, !identity.isEmpty {
+                analyzed = true
+                if let data = self.run(["--codex-output-rate", "--period", "analysis"]),
+                   let decoded = try? JSONDecoder().decode(CodexOutputRatePayload.self, from: data),
+                   decoded.isCompatible, decoded.identity?.isEmpty == false {
+                    // The collector may publish between the probe and query.
+                    // The query identifies its own committed snapshot.
+                    result = decoded
+                } else { result = nil }
             } else { result = nil }
             self.finish {
                 self.inFlight = false
-                if token == self.generation {
-                    if let result {
-                        self.payload = result
-                        self.checkedAt = now
-                        self.failures = []
-                    } else {
-                        // Keep the previous result, visibly stale, and retry on
-                        // the next refresh instead of caching an empty failure.
-                        self.failures = Set(CodexOutputSpan.allCases.map(\.rawValue))
-                    }
+                // Work is serialized: a pending ordinary refresh cannot have
+                // published newer data. Publish this valid result first so a
+                // slow initial analysis is not starved by frequent refreshes.
+                if analyzed { self.analyzedAt = self.clock() }
+                if let result {
+                    if analyzed || self.payload == nil { self.payload = result }
+                    self.checkedAt = self.clock()
+                    if !self.failures.isEmpty { self.failures = [] }
+                } else {
+                    let failure = Set(CodexOutputSpan.allCases.map(\.rawValue))
+                    if self.failures != failure { self.failures = failure }
                 }
                 if let pending = self.pending {
                     self.pending = nil

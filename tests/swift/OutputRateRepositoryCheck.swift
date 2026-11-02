@@ -53,8 +53,10 @@ private func check(_ condition: @autoclosure () -> Bool, _ message: String) thro
         let partialCount = analyses
         repo.load(.sixHours)
         try check(analyses == partialCount, "partial result does not repeat full decoding on filter change")
-        now.addTimeInterval(16); partial = false; repo.load(.hour, force: true)
-        try check(analyses == partialCount + 1 && repo.payload?.partial == false, "partial result retries later")
+        now.addTimeInterval(16); repo.load(.hour, force: true)
+        try check(analyses == partialCount, "unchanged partial analysis is not repeated on every usage refresh")
+        now.addTimeInterval(45); partial = false; repo.load(.hour, force: true)
+        try check(analyses == partialCount + 1 && repo.payload?.partial == false, "partial result retries after bounded backoff")
 
         var jobs: [() -> Void] = []
         let queued = CodexOutputRateRepository(run: run, clock: { now }, work: { jobs.append($0) }, finish: { $0() })
@@ -62,9 +64,17 @@ private func check(_ condition: @autoclosure () -> Bool, _ message: String) thro
         try check(jobs.count == 1, "concurrent pages coalesce")
         queued.load(.today, force: true)
         let first = jobs.removeFirst(); first()
-        try check(queued.payload == nil && jobs.count == 1, "old in-flight result cannot overwrite a newer refresh")
+        try check(queued.payload?.identity == "c" && jobs.count == 1, "ordinary pending refresh cannot starve the first valid result")
         let second = jobs.removeFirst(); second()
         try check(queued.payload?.identity == "c", "coalesced refresh eventually publishes current result")
+        var probeIdentity = "probe", resultIdentity = "published-later"
+        let advancing = CodexOutputRateRepository(run: { args in
+            if args[0] == "--codex-output-rate-identity" { return Data(probeIdentity.utf8) }
+            return try? JSONEncoder().encode(CodexOutputRatePayload(metric: "request_output_v1", identity: resultIdentity,
+                start: 19 * 3600, end: 25 * 3600, ready: true, partial: false, points: [], samples: []))
+        }, clock: { now }, work: { $0() }, finish: { $0() })
+        advancing.load(.hour)
+        try check(advancing.payload?.identity == resultIdentity, "query snapshot may be newer than its metadata probe")
         var futureNow = Date(timeIntervalSince1970: 25 * 3600)
         let deadline = Int(futureNow.timeIntervalSince1970) + 60
         var futureAnalyses = 0

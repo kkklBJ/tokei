@@ -204,11 +204,12 @@ struct CodexOutputRateView: View {
                     case .active(let location):
                         guard plot.contains(location),
                               let date: Date = proxy.value(atX: location.x - plot.minX)
-                        else { hover = nil; return }
-                        hover = samples.min {
+                        else { if hover != nil { hover = nil }; return }
+                        let next = samples.min {
                             abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date))
                         }
-                    case .ended: hover = nil
+                        if hover?.id != next?.id { hover = next }
+                    case .ended: if hover != nil { hover = nil }
                     }
                 }
         }
