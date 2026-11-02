@@ -125,6 +125,47 @@ class MergeQuotaAnchorsTests(unittest.TestCase):
 
 
 class AnchorCyclesTests(unittest.TestCase):
+    def test_overlapping_reset_corrections_do_not_create_phantom_cycles(self):
+        # Same 49% window, two transient reset corrections; the stable reset
+        # was observed both before and after them. Real pattern: +138s/+331s.
+        import copy
+        base = dict(_anchor(6 * WEEK, 49, 5 * WEEK + 86400),
+                    last_seen=5 * WEEK + 4 * 86400, confirmed_reset=True)
+        rows = [base] + [dict(_anchor(6 * WEEK + offset, 49, 5 * WEEK + 2 * 86400 + offset),
+                            confirmed_reset=True) for offset in (138, 331)]
+        anchors = {'codex': rows}
+        before = copy.deepcopy(anchors)
+        cycles = USAGE._quota_anchor_cycles(anchors, 'codex', 52, base['last_seen'] + 60)
+        self.assertEqual(cycles, [(5 * WEEK, 6 * WEEK, 49, True, 'week')])
+        self.assertEqual(anchors, before, 'Derived repair must not rewrite raw observations')
+
+    def test_fresh_continuing_reading_does_not_record_a_new_reset_correction(self):
+        for used, expected in ((49, 1), (50, 1), (1, 2)):
+            with self.subTest(used=used):
+                seen = 5 * WEEK + 2 * 86400
+                row = dict(_anchor(6 * WEEK, 49, seen - 300), last_seen=seen)
+                anchors = {'codex': [row]}
+                USAGE._record_quota_anchor(anchors, 'codex', 6 * WEEK + 331, used, seen + 30)
+                self.assertEqual(len(anchors['codex']), expected)
+                self.assertEqual(row['reset'], 6 * WEEK)
+
+    def test_real_short_cycles_and_distinct_windows_are_preserved(self):
+        for offset, window, overlap in ((138, 'week', False), (331, 'month', True),
+                                         (3600, 'week', True)):
+            with self.subTest(offset=offset, window=window):
+                base = dict(_anchor(6 * WEEK, 49, 5 * WEEK + 86400),
+                            last_seen=5 * WEEK + 2 * 86400)
+                seen = 5 * WEEK + (86401 if overlap else 3 * 86400)
+                second = dict(_anchor(6 * WEEK + offset, 49, seen), window=window)
+                cycles = USAGE._quota_anchor_cycles({'codex': [base, second]}, 'codex', 52, seen + 60)
+                self.assertEqual(len(USAGE._quota_cycle_observations([base, second])), 2)
+                if window == 'week':
+                    self.assertEqual(len(cycles), 2)
+
+    def test_unknown_observation_times_do_not_authorize_coalescing(self):
+        rows = [_anchor(6 * WEEK, 49), _anchor(6 * WEEK + 138, 49)]
+        self.assertEqual(len(USAGE._quota_anchor_cycles({'codex': rows}, 'codex', 52, 5 * WEEK)), 2)
+
     def test_month_anchor_starts_one_calendar_month_before_reset(self):
         reset = int(datetime(2026, 11, 20, 10).timestamp())
         start = int(datetime(2026, 10, 20, 10).timestamp())

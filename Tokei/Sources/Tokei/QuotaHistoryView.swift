@@ -418,7 +418,7 @@ struct QuotaHistoryView: View {
                 .font(.system(size: Theme.fontSize(11), weight: .semibold))
                 .foregroundStyle(Theme.tSecondary)
             if uneven {
-                Text(L("不足 7 天的是重置时间被提前重锚，额度提前回满，长度不一样不能直接比。"))
+                Text(L("不足 7 天表示周期边界发生了提前调整，不一定代表额度已回满；长度不同不能直接比较。"))
                     .font(.system(size: Theme.fontSize(9)))
                     .foregroundStyle(Theme.tTertiary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -426,12 +426,17 @@ struct QuotaHistoryView: View {
             ForEach(visibleCycles) { cycle in
                 HStack(spacing: 8) {
                     Text("\(Fmt.day(cycle.start)) → \(Fmt.day(cycle.end))")
+                        .help("\(Fmt.localTime(cycle.start)) → \(Fmt.localTime(cycle.end))")
                         .font(.system(size: Theme.fontSize(9.5), design: .monospaced))
                         .foregroundStyle(Theme.tTertiary)
                         .frame(width: 92, alignment: .leading)
-                    Text(L("%@天", String(format: "%.1f", cycle.durationDays)))
+                    Text(cycle.durationDays < 1
+                         ? Fmt.duration(max(0, cycle.end - cycle.start) * 1000)
+                         : L("%@天", String(format: "%.1f", cycle.durationDays)))
                         .font(.system(size: Theme.fontSize(9.5), design: .monospaced))
                         .foregroundStyle(Theme.tTertiary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                         .frame(width: 38, alignment: .trailing)
                     GeometryReader { geometry in
                         Capsule()

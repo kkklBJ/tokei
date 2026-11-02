@@ -707,3 +707,5 @@
 "部分本机日志或计时信息暂不可用，当前仅统计可验证的样本。" = "Some local logs or timing data are unavailable. Only verifiable samples are included.";
 "额度属于本机账号/窗口；日小计仅累积同日同周期有效读数的已观测下降，采样缺口标「约」，跨日差额不分配日期。回升不抵扣；模型活动仅表示时间关联，并非官方逐模型扣费明细。" = "Quota belongs to an account and window. Daily subtotals include observed decreases between valid readings within the same day and cycle. Gaps are approximate; cross-day differences are unassigned. Increases do not offset use. Model activity indicates timing correlation, not official per-model charges.";
 "额度读数已过期或时间异常" = "Quota reading is stale or has an invalid timestamp";
+
+"不足 7 天表示周期边界发生了提前调整，不一定代表额度已回满；长度不同不能直接比较。" = "Cycles shorter than 7 days indicate an earlier boundary adjustment, which does not necessarily mean quota refilled. Different lengths cannot be compared directly.";

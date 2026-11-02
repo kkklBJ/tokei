@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# TOKEI_COLLECTOR_REVISION=13
+# TOKEI_COLLECTOR_REVISION=14
 # <bitbar.title>AI Usage Bar</bitbar.title>
 # <bitbar.version>v0.1</bitbar.version>
 # <bitbar.author>local</bitbar.author>
@@ -20257,6 +20257,7 @@ _QUOTA_ANCHOR_FILE = os.path.join(HOME, ".tokei", "quota_cycles.json")
 _QUOTA_HISTORY_FILE = os.path.join(HOME, ".tokei", "quota_history.json")
 # resets_in_seconds 是整秒截断的,同一个锚点读出来会有几秒抖动。
 _QUOTA_ANCHOR_JITTER = 120
+_QUOTA_ANCHOR_CORRECTION = 10 * 60
 _QUOTA_CYCLE_MIN_USED_PCT = 2
 # 有额度周期的三个工具 → 日表里的短键。
 _QUOTA_TOOLS = (("claude", "c"), ("codex", "x"), ("grok", "g"))
@@ -20639,8 +20640,15 @@ def _record_quota_anchor(anchors, tool, reset, used, now, confirmed_reset=False,
          latest_previous.get("max_used", 0) >= _QUOTA_CYCLE_MIN_USED_PCT)
     )
     for row in rows:
+        # A fresh continuing window cannot refill without a drop in usage.
+        # Keep its established reset through brief countdown corrections.
+        correction = (
+            abs(int(row.get("reset", 0)) - reset) <= _QUOTA_ANCHOR_CORRECTION
+            and 0 < row.get("first_seen", 0) < row.get("last_seen", 0) <= now < row.get("reset", 0)
+            and now - row["last_seen"] <= _QUOTA_ANCHOR_CORRECTION
+            and used >= row.get("max_used", 0))
         if (row.get("window", "week") == window and
-                abs(int(row.get("reset", 0)) - reset) <= _QUOTA_ANCHOR_JITTER):
+                (abs(int(row.get("reset", 0)) - reset) <= _QUOTA_ANCHOR_JITTER or correction)):
             changed = (
                 row.get("window") != window or
                 used > row.get("max_used", 0) or
@@ -20697,13 +20705,36 @@ def _quota_cycle_start(reset, window="week"):
     return int(local.replace(year=year, month=month, day=day).timestamp())
 
 
+def _quota_cycle_observations(rows):
+    """Resolve brief reset corrections without rewriting saved observations.
+
+    A nearby reset observed only inside another anchor's observation interval
+    is not a completed quota cycle. Require both earlier and later observations
+    of the retained reset and no higher usage on the transient anchor. Real
+    short cycles have successive observation intervals and remain separate.
+    """
+    kept = []
+    for row in sorted(rows, key=lambda r: r.get("last_seen", 0), reverse=True):
+        first, last = row.get("first_seen", 0), row.get("last_seen", 0)
+        if first > 0 and last >= first and any(
+                other.get("window", "week") == row.get("window", "week")
+                and 0 < other.get("first_seen", 0) < first
+                and other.get("last_seen", 0) > last
+                and abs(int(other["reset"]) - int(row["reset"])) <= _QUOTA_ANCHOR_CORRECTION
+                and other.get("max_used", 0) >= row.get("max_used", 0)
+                for other in kept):
+            continue
+        kept.append(row)
+    return sorted(kept, key=lambda r: int(r.get("reset", 0)))
+
+
 def _quota_anchor_cycles(anchors, tool, limit, now):
     """→ [(start, end, max_used, 是否进行中, window)]，最新的排最前。
 
     按 reset 排序而不是按观测顺序:陈旧的会话记录偶尔会抢赢新记录,
     照观测顺序切会切出负时长的区间。排序后每段时长天然为正。
     """
-    rows = sorted(anchors.get(tool) or [], key=lambda r: int(r.get("reset", 0)))
+    rows = _quota_cycle_observations(anchors.get(tool) or [])
     # 窗口空着的时候 reset 会一直跟着当前时间往后漂,那不是真周期。真实消耗和
     # 「旧窗口有消耗后回到 0%」两种证据都能确认周期;没有证据时只展示最新读数。
     rows = [
