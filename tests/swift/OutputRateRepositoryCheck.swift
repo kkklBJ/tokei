@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 private func check(_ condition: @autoclosure () -> Bool, _ message: String) throws {
     if !condition() { throw NSError(domain: message, code: 1) }
@@ -34,8 +35,12 @@ private func check(_ condition: @autoclosure () -> Bool, _ message: String) thro
         try check(repo.payloads["6h"]?.totalOutput() == 500, "wider range already covered")
         try check(repo.payloads["today"]?.totalOutput() == 200, "calendar boundary is independent of six hours")
         try check(repo.payloads["6h"]?.totalOutput(model: "a") == 300 && analyses == 1, "model filtering never launches another process")
+        var invalidations = 0
+        let observer = repo.objectWillChange.sink { invalidations += 1 }
         repo.load(.hour, force: true)
         try check(probes == 2 && analyses == 1, "unchanged data refresh probes metadata only")
+        try check(invalidations == 0, "metadata-only refresh must not invalidate charts")
+        observer.cancel()
         identity = "b"; repo.load(.hour, force: true)
         try check(analyses == 2 && repo.payload?.identity == "b", "source identity invalidates analysis")
         now.addTimeInterval(61); repo.load(.hour)
