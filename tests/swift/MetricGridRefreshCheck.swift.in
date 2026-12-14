@@ -1,4 +1,6 @@
 import SwiftUI
+
+private func L(_ key: String) -> String { key }
 import AppKit
 
 enum Theme {

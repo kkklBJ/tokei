@@ -27,6 +27,18 @@ class CodexOutputRateTests(unittest.TestCase):
         self.minute = self.now // 60 * 60
         self.cache = {"v": USAGE._SCAN_CACHE_VERSION, "codex": {}}
 
+    def test_generation_points_use_only_confirmed_first_output_windows(self):
+        event = lambda count, response: self.event(self.minute, count, response_id=response)
+        self.add("a.jsonl", [
+            event(600, "generation") + [10, 2, False],
+            event(300, "wait") + [12, None, True],
+            event(500, "old") + [7, None, False],
+        ])
+        payload = USAGE.build_codex_output_rate("1h", self.now, _cache=self.cache)
+        self.assertEqual(sum(point["output"] for point in payload["points"]), 1400)
+        self.assertEqual([(s["tokens"], s["milliseconds"], s["timing"])
+                          for s in payload["generation_samples"]], [(600, 10000, "generation")])
+
     def event(self, ts, output, model="gpt-test", response_id=None, reasoning=0):
         stamp = datetime.fromtimestamp(ts, timezone.utc).isoformat()
         # Deliberately large input/cache/reasoning values catch accidental double counting.

@@ -30,6 +30,10 @@ private final class FakeLoginItemService: LoginItemServicing {
 struct LoginItemManagerCheck {
     @MainActor
     static func main() throws {
+        let large = LaunchAgentLoginItemService.runCommand(
+            executableURL: URL(fileURLWithPath: "/usr/bin/printf"),
+            arguments: ["%262144d", "1"])
+        try expect(large.status == 0 && large.output == "1", "large command output must drain before exit")
         // 断言的是中文输出，不能随跑测试那台机器的系统语言变化。
         L10n.forcedLanguage = .zh
         let suiteName = "com.tokei.tests.login-item.\(UUID().uuidString)"

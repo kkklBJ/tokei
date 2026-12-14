@@ -6,7 +6,8 @@ struct CodexOutputRateView: View {
     @ObservedObject var repository: CodexOutputRateRepository
 
     init(store: Store) { self.store = store; self.repository = store.codexOutputRate }
-    @State private var span: CodexOutputSpan = .hour
+    @State private var span: CodexOutputSpan = .today
+    @State private var generation = true
     @State private var model = ""
     @State private var hover: CodexSpeedSample?
 
@@ -15,7 +16,7 @@ struct CodexOutputRateView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(L("Codex 请求平均输出速度"))
+                Text(L("Codex 速度详情"))
                     .font(.system(size: Theme.fontSize(14), weight: .bold))
                 Spacer()
                 Picker(L("时间范围"), selection: $span) {
@@ -28,8 +29,15 @@ struct CodexOutputRateView: View {
             }
             Card(tint: Theme.codex) {
                 VStack(alignment: .leading, spacing: 8) {
+                    Picker(L("计时来源"), selection: $generation) {
+                        Text(L("生成阶段速度")).tag(true)
+                        Text(L("请求平均速度（含等待）")).tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: 255)
                     if let payload, payload.ready {
-                        let samples = payload.speeds(model: model)
+                        let samples = payload.speeds(model: model, generation: generation)
                         summary(payload)
                         if !samples.isEmpty {
                             outputChart(samples, payload: payload)
@@ -42,7 +50,7 @@ struct CodexOutputRateView: View {
                         if model.isEmpty && payload.models.count > 1 && !samples.isEmpty {
                             modelComparison(payload)
                         }
-                        if payload.partial {
+                        if generation ? payload.generation_partial == true : payload.partial {
                             status(L("部分本机日志或计时信息暂不可用，当前仅统计可验证的样本。"))
                         }
                     } else if repository.failures.contains(span.rawValue) {
@@ -53,18 +61,21 @@ struct CodexOutputRateView: View {
                     if payload != nil, repository.failures.contains(span.rawValue) {
                         status(L("更新暂不可用，当前显示上次数据。"))
                     }
-                    status(L("仅本机 · 含思考与首 token 等待，排除可识别的外部工具等待；并非逐 token 生成速度。"))
+                    status(generation
+                           ? L("仅本机 · 以首个输出项到用量记录的时间估算，包含计入输出的推理 token。")
+                           : L("仅本机 · 含思考与首 token 等待，排除可识别的外部工具等待；并非逐 token 生成速度。"))
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
         }
         .onAppear { repository.load(span) }
-        .onReceive(store.$usage.dropFirst()) { _ in repository.load(span, force: true) }
+        .onReceive(store.visibleUsageUpdates) { _ in repository.load(span, force: true) }
         .onChange(of: span) { _ in
             hover = nil
             repository.load(span)
         }
         .onChange(of: model) { _ in hover = nil }
+        .onChange(of: generation) { _ in hover = nil }
         .onChange(of: payload?.end) { _ in hover = nil }
         .onChange(of: payload?.models) { models in
             if !model.isEmpty, let models, !models.contains(model) { model = "" }
@@ -73,7 +84,7 @@ struct CodexOutputRateView: View {
     }
 
     private func summary(_ payload: CodexOutputRatePayload) -> some View {
-        let value = payload.summary(model: model)
+        let value = payload.summary(model: model, generation: generation)
         return HStack(alignment: .firstTextBaseline, spacing: 10) {
             if value.count > 0 {
                 speedMetric(value)
@@ -99,7 +110,7 @@ struct CodexOutputRateView: View {
     }
 
     private func speedMetric(_ summary: CodexSpeedSummary) -> some View {
-        (Text(L("请求平均速度 ")).foregroundColor(Theme.tSecondary)
+        (Text(generation ? L("生成阶段速度") + " " : L("请求平均速度 ")).foregroundColor(Theme.tSecondary)
             + Text(speedText(summary))
                 .font(.system(size: Theme.fontSize(14), weight: .bold, design: .rounded))
                 .foregroundColor(Theme.codex)
@@ -107,7 +118,9 @@ struct CodexOutputRateView: View {
         .font(.system(size: Theme.fontSize(10)))
         .lineLimit(1)
         .minimumScaleFactor(0.8)
-        .help(L("全部输出（含思考）÷ 对应请求耗时之和，包含首 token 等待；轮次计时 %@ 个，日志推算 %@ 个。轮次计时仅用于完整且无工具等待的单请求轮次，日志推算存在边界误差。", summary.turnCount, summary.inferredCount))
+        .help(generation
+              ? L("首个输出到结束的速度估算，来自 %@ 个有效请求，首字等待单独计入 TTFT。", summary.count)
+              : L("全部输出（含思考）÷ 对应请求耗时之和，包含首 token 等待；轮次计时 %@ 个，日志推算 %@ 个。轮次计时仅用于完整且无工具等待的单请求轮次，日志推算存在边界误差。", summary.turnCount, summary.inferredCount))
     }
 
     private func modelComparison(_ payload: CodexOutputRatePayload) -> some View {
@@ -120,7 +133,7 @@ struct CodexOutputRateView: View {
             }
             .foregroundStyle(Theme.tTertiary)
             ForEach(payload.models, id: \.self) { name in
-                let value = payload.summary(model: name)
+                let value = payload.summary(model: name, generation: generation)
                 HStack {
                     Text(name).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 4)
@@ -158,8 +171,8 @@ struct CodexOutputRateView: View {
     private func sampleMarks(_ samples: [CodexSpeedSample]) -> some ChartContent {
         ForEach(samples) { point in
             PointMark(x: .value(L("完成时间"), point.date), y: .value("token/s", point.perSecond))
-                .foregroundStyle(point.timing == .turn ? Theme.codex : Theme.claude.opacity(0.7))
-                .symbol(point.timing == .turn ? BasicChartSymbolShape.circle : BasicChartSymbolShape.triangle)
+                .foregroundStyle(point.timing != .inferred ? Theme.codex : Theme.claude.opacity(0.7))
+                .symbol(point.timing != .inferred ? BasicChartSymbolShape.circle : BasicChartSymbolShape.triangle)
         }
     }
 

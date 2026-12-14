@@ -86,6 +86,7 @@ struct QuotaHistoryStoreCheck {
             QuotaModelActivity(model: "claude-opus", tokenDelta: 20),
         ], "a transient empty scan should not reset the activity baseline")
 
+        store.flushPendingWrites()
         let reloaded = QuotaHistoryStore(fileURL: fileURL)
         try expect(reloaded.points == store.points, "history should survive a reload")
 
@@ -103,6 +104,7 @@ struct QuotaHistoryStoreCheck {
         try checkProjection()
         try checkRecovery()
         try checkDailyConsumption()
+        try checkCodexDailyConsumptionIgnoresRebounds()
         print("quota history store checks passed")
     }
 
@@ -157,6 +159,7 @@ struct QuotaHistoryStoreCheck {
         let store = QuotaHistoryStore(fileURL: url)
         store.record(QuotaCapture(codexWeekRemaining: 0), at: Date(timeIntervalSince1970: TimeInterval(base)))
         store.record(QuotaCapture(codexWeekRemaining: 100), at: Date(timeIntervalSince1970: TimeInterval(base + 60)))
+        store.flushPendingWrites()
         let reloaded = QuotaHistoryStore(fileURL: url)
         try expect(reloaded.points.map(\.codexWeekRemaining) == [0, 100],
                    "a recorded reset must survive a store reload without treating zero as missing")
@@ -265,6 +268,44 @@ struct QuotaHistoryStoreCheck {
             from: [codex(12 * hour, 60), codex(20 * hour, 55)], tool: .codex, calendar: calendar, now: Date(timeIntervalSince1970: Double(day + 3 * 86400)))
         try expect(partialStart.count == 1 && !partialStart[0].isComplete,
                    "the oldest day starting late is approximate")
+    }
+
+    private static func checkCodexDailyConsumptionIgnoresRebounds() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let day = 1_800_000_000 - 1_800_000_000 % 86_400
+        let reset = day + 6 * 86_400
+
+        func codex(_ offset: Int, _ remaining: Double, resetAt: Int? = nil) -> QuotaHistoryPoint {
+            let at = day + offset
+            return QuotaHistoryPoint(timestamp: at, codexWeekRemaining: remaining,
+                                     codexWeekResetAt: resetAt ?? reset, codexReadingAt: at)
+        }
+
+        let points = [
+            codex(0, 35), codex(60, 33),
+            codex(120, 36, resetAt: reset + 1), codex(180, 33),
+            QuotaHistoryPoint(timestamp: day + 240), codex(300, 36), codex(360, 31),
+            codex(23 * 3600 + 58 * 60, 34),
+            codex(86_400 + 60, 32), codex(86_400 + 120, 28),
+            // A real refill starts a new baseline for that day's remaining usage.
+            codex(86_400 + 180, 100, resetAt: reset + 86_400),
+            codex(86_400 + 240, 95, resetAt: reset + 86_400),
+        ]
+        let now = Date(timeIntervalSince1970: Double(day + 86_400 + 240))
+        let rows = QuotaHistoryProjection.dailyConsumption(
+            from: points, tool: .codex, calendar: calendar, now: now)
+
+        try expect(rows.count == 2, "expected two days of measured Codex usage")
+        try expect(rows[1].consumed == 4 && !rows[1].isComplete,
+                   "same-cycle rebounds and a missing sample must not double-count a drop")
+        try expect(rows[0].consumed == 8 && rows[0].refills == 1 && rows[0].unassignedDrop == 0,
+                   "retain the cycle low across midnight and start fresh after a confirmed refill")
+        let overnight = QuotaHistoryProjection.dailyConsumption(
+            from: [codex(86_400 - 60, 35), codex(86_400 + 60, 32), codex(86_400 + 120, 30)],
+            tool: .codex, calendar: calendar, now: now)
+        try expect(overnight.first?.consumed == 2 && overnight.first?.unassignedDrop == 3,
+                   "a new low across midnight must stay unassigned")
     }
 
     private static func historyPoint(

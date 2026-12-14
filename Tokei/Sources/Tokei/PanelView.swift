@@ -45,6 +45,9 @@ struct PanelView: View {
     /// 离屏截图（--expand-models）时把按模型列表全部展开，方便检查明细行。
     static var expandModelsForShot = false
     @State private var mode: PanelMode = PanelView.initialMode
+    @State private var insight: InsightPage = .quota
+    @State private var expandCodex = false
+    @State private var showInactiveTools = false
     @State private var trailProjects: [TrailProject]?
     enum PanelMode: String { case cards, quotaHistory, dashboard, projects, settings }
     private enum ToolCardPresentation: Equatable {
@@ -58,7 +61,17 @@ struct PanelView: View {
         let active: Bool
         let tint: Color
         var presentation: ToolCardPresentation = .standard
-        let content: AnyView
+        let makeContent: () -> AnyView
+        init(id: String, name: String, visible: Bool, active: Bool, tint: Color,
+             presentation: ToolCardPresentation = .standard, content: @autoclosure @escaping () -> AnyView) {
+            self.id = id
+            self.name = name
+            self.visible = visible
+            self.active = active
+            self.tint = tint
+            self.presentation = presentation
+            self.makeContent = content
+        }
     }
     @AppStorage("showClaude") private var showClaude = true
     @AppStorage("showCodex") private var showCodex = true
@@ -148,7 +161,7 @@ struct PanelView: View {
     }
     private var hasMultipleDevices: Bool { store.syncEnabled && !store.peers.isEmpty }
     private var useWide: Bool { visibleCount > 2 }
-    private var panelWidth: CGFloat { useWide ? 640 : Theme.panelWidth }
+    private var panelWidth: CGFloat { useWide || showCodex ? 640 : Theme.panelWidth }
     private var settingsPanelWidth: CGFloat { 640 }
     private var settingsColumnWidth: CGFloat {
         (settingsPanelWidth - Theme.outerPad * 2 - 11) / 2
@@ -201,6 +214,7 @@ struct PanelView: View {
                             .frame(minHeight: maxPanelHeight, alignment: .top)
                             .id(appLanguage)
                     }
+                        .id(mode)
                         .frame(width: w)
                         .frame(maxHeight: maxPanelHeight)
                         .background(Theme.bg)
@@ -248,9 +262,41 @@ struct PanelView: View {
         VStack(alignment: .leading, spacing: 13) {
             header
             if mode == .quotaHistory {
-                CodexOutputRateView(store: store)
-                DailyTokenHistoryView(store: store)
-                QuotaHistoryView(history: store.quotaHistory, onLoad: store.loadQuotaDetail)
+                HStack(spacing: 14) {
+                    Button { mode = .cards; sel = .today } label: {
+                        Label(L("今日概览"), systemImage: "chevron.left")
+                    }
+                    .buttonStyle(.plain).foregroundStyle(Theme.codex)
+                    HStack(spacing: 3) {
+                        ForEach(InsightPage.allCases) { page in
+                            Button { insight = page } label: {
+                                Text(page.label)
+                                    .font(.system(size: Theme.fontSize(11.5), weight: .semibold))
+                                    .foregroundStyle(insight == page ? Theme.tPrimary : Theme.tSecondary)
+                                    .frame(maxWidth: .infinity, minHeight: 26)
+                                    .background(insight == page ? Theme.codex.opacity(0.24) : .clear,
+                                                in: RoundedRectangle(cornerRadius: 7))
+                                    .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                    }.padding(3).background(.black.opacity(0.17), in: RoundedRectangle(cornerRadius: 9))
+                }
+                if showCodex, let x = store.usage?.codex {
+                    Card(tint: Theme.codex, liftsOnHover: false) {
+                        CodexHeadline(store: store, range: x.ranges.today, loadPreview: insight != .speed, showName: true) {
+                            insight = .speed
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                switch insight {
+                case .speed: CodexOutputRateView(store: store)
+                case .daily: DailyTokenHistoryView(store: store)
+                case .quota, .cycles:
+                    QuotaHistoryView(history: store.quotaHistory, onLoad: store.loadQuotaDetail,
+                                     cyclesOnly: insight == .cycles,
+                                     renderChart: !scrollable || store.popoverVisible)
+                }
             } else if mode == .dashboard {
                 DashboardView(store: store)
             } else if mode == .projects {
@@ -260,7 +306,11 @@ struct PanelView: View {
             } else if let u = store.usage {
                 let cards = toolCards(for: u)
                 SegmentedTabs(sel: $sel)
-                toolCardsLayout(cards.filter { $0.visible && $0.active }, usage: u)
+                let featured = sel == .today && cards.contains { $0.id == "codex" && $0.visible && $0.active }
+                if featured { codexOverview(u.codex) }
+                toolCardsLayout(cards.filter {
+                    $0.visible && $0.active && !(featured && $0.id == "codex")
+                }, usage: u)
                 inactiveToolsLine(cards)
             } else {
                 HStack(spacing: 8) {
@@ -359,6 +409,7 @@ struct PanelView: View {
             .buttonStyle(.plain)
             .tip(L("项目足迹"))
             Button {
+                insight = .quota
                 mode = mode == .quotaHistory ? .cards : .quotaHistory
             } label: {
                 Image(systemName: "chart.xyaxis.line")
@@ -454,8 +505,8 @@ struct PanelView: View {
                          tint: Theme.claude,
                          content: AnyView(claudeBlock(u.claude, cr))),
             ToolCardItem(id: "codex", name: "Codex", visible: showCodex,
-                         active: xr.sessions > 0 || u.codex.p5 != nil || u.codex.pw != nil ||
-                             (u.codex.reset_cards?.count ?? 0) > 0,
+                         active: xr.hasUsage || u.codex.reserveRanges?.get(sel).hasUsage == true ||
+                             u.codex.hasQuotaData,
                          tint: Theme.codex, content: AnyView(codexBlock(u.codex, xr))),
             ToolCardItem(id: "gemini", name: "Gemini", visible: showGemini,
                          active: geminiRange.hasUsage,
@@ -601,17 +652,17 @@ struct PanelView: View {
         let ordered = UsageCardOrdering.sorted(cards) {
             UsageCardOrdering.tokens(for: $0.id, usage: usage, range: sel)
         }
-        if useWide {
-            EqualHeightGrid(columns: 2) {
+        if useWide || showCodex {
+            EqualHeightGrid(columns: ordered.count == 1 ? 1 : 2) {
                 ForEach(ordered) { item in
-                    Card(tint: item.tint) { item.content }
+                    Card(tint: item.tint, liftsOnHover: false, content: item.makeContent)
                         .id(cardContentIdentity(for: item))
                 }
             }
         } else {
             VStack(spacing: 13) {
                 ForEach(ordered) { item in
-                    Card(tint: item.tint) { item.content }
+                    Card(tint: item.tint, liftsOnHover: false, content: item.makeContent)
                         .id(cardContentIdentity(for: item))
                 }
             }
@@ -692,19 +743,53 @@ struct PanelView: View {
         }
     }
 
+    private func codexOverview(_ x: CodexStat) -> some View {
+        Card(tint: Theme.codex, liftsOnHover: false) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 7) {
+                        Circle().fill(Theme.codex).frame(width: 8, height: 8)
+                        Text("Codex").font(.system(size: Theme.fontSize(14), weight: .bold))
+                    }
+                    Spacer()
+                    cardCopyButton(toolID: "codex", tint: Theme.codex, range: .today)
+                    Button { insight = .cycles; mode = .quotaHistory } label: {
+                        Label(L("额度周期"), systemImage: "clock.arrow.circlepath")
+                    }
+                    .font(.system(size: Theme.fontSize(10), weight: .medium))
+                    .foregroundStyle(Theme.tSecondary).buttonStyle(.plain)
+                }
+                CodexHeadline(store: store, range: x.ranges.today, loadPreview: true) {
+                    insight = .speed; mode = .quotaHistory
+                }
+                TodayTrends(store: store, history: store.quotaHistory, codex: x) { page in
+                    insight = page; mode = .quotaHistory
+                }
+                if let p = x.p5 {
+                    quotaRow(title: L("5h 剩余"), pct: 100 - p, reset: x.r5,
+                             tint: Theme.codex, stale: x.p5_stale == true)
+                }
+                DisclosureGroup(L("模型、性能与额度明细"), isExpanded: $expandCodex) {
+                    if expandCodex { codexBlock(x, x.ranges.today, detailsOnly: true).padding(.top, 8) }
+                }
+                .font(.system(size: Theme.fontSize(11), weight: .medium))
+                .foregroundStyle(Theme.tSecondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
     // MARK: - Codex 卡片
     @ViewBuilder
-    func codexBlock(_ x: CodexStat, _ r: CodexRange) -> some View {
-        let hasQuotaData = x.p5 != nil || x.pw != nil || x.reserveQuota != nil ||
-            (x.reset_cards?.count ?? 0) > 0
+    func codexBlock(_ x: CodexStat, _ r: CodexRange, detailsOnly: Bool = false) -> some View {
+        let hasQuotaData = x.hasQuotaData
+        let reserve = x.reserveRanges?.get(sel)
         VStack(alignment: .leading, spacing: 11) {
-            cardHead("Codex", tint: Theme.codex, sessions: r.sessions, toolID: "codex")
-            Button { mode = .quotaHistory } label: {
-                Label(L("查看模型速度"), systemImage: "chart.xyaxis.line")
-                    .font(.system(size: Theme.fontSize(10))).foregroundStyle(Theme.codex)
-            }.buttonStyle(.plain)
-            if r.sessions > 0 {
-                CostHeadline(value: Fmt.human(r.in + r.cached + r.out), caption: L("%@ 总量", sel.label), tint: Theme.codex)
+            if !detailsOnly { cardHead("Codex", tint: Theme.codex, sessions: r.sessions, toolID: "codex") }
+            if r.hasUsage {
+                if !detailsOnly {
+                    CostHeadline(value: Fmt.human(r.in + r.cached + r.out), caption: L("%@ 总量", sel.label), tint: Theme.codex)
+                }
                 metricGrid([.init("dollarsign.circle", L("≈成本"), String(format: "$%.2f", r.cost))],
                     hit: r.hit, extra: {
                     var items: [Metric] = [
@@ -713,13 +798,14 @@ struct PanelView: View {
                         .init("arrow.up", L("输出"), Fmt.human(r.out)),
                     ]
                     if r.reason > 0 { items.append(.init("brain", L("推理"), Fmt.human(r.reason))) }
-                    return items + perfMetrics(r.perf, strictCodex: true)
+                    return items + perfMetrics(r.perf, generationOnly: true,
+                                               speedDetails: { insight = .speed; mode = .quotaHistory })
                 }(), tint: Theme.codex)
                 if !r.models.isEmpty {
                     tokenModelDisclosure(r.models, open: $codexModelsOpen, tint: Theme.codex,
-                                         reasonIncludedInOutput: true, perf: r.perf, strictCodex: true)
+                                         reasonIncludedInOutput: true, perf: r.perf, generationOnly: true)
                 }
-            } else if hasQuotaData {
+            } else if hasQuotaData && reserve?.hasUsage != true {
                 usageEmptyHint(recent: recentUsageHint { key in
                     let range = x.ranges.get(key)
                     return range.in + range.out + range.reason
@@ -743,7 +829,7 @@ struct PanelView: View {
                          reset: q.resetsAt, tint: Theme.codex, stale: q.stale == true)
             }
             // Reserve 用量明细:只有按模型一行,紧跟额度行。
-            if let reserve = x.reserveRanges?.get(sel), reserve.sessions > 0 {
+            if let reserve, reserve.hasUsage {
                 codexReserveBlock(reserve)
             }
             if x.p5_stale == true || x.pw_stale == true || x.reserveQuota?.stale == true {
@@ -765,7 +851,7 @@ struct PanelView: View {
                         .background(Capsule().fill(Theme.codex.opacity(0.16)))
                 }
             }
-            if r.sessions > 0 && !hasQuotaData {
+            if (r.hasUsage || reserve?.hasUsage == true) && !hasQuotaData {
                 thinDivider
                 quotaStateNotice(
                     title: L("暂未获取到额度数据"),
@@ -923,8 +1009,15 @@ struct PanelView: View {
     @ViewBuilder
     func codexReserveBlock(_ r: CodexRange) -> some View {
         VStack(alignment: .leading, spacing: 9) {
-            tokenModelDisclosure(r.models, open: $codexReserveModelsOpen, tint: Theme.codex,
-                                 reasonIncludedInOutput: true)
+            if r.models.isEmpty {
+                // A retained ledger row may no longer have per-model metadata.
+                Text("Reserve · \(Fmt.human(r.tokens)) · ≈ \(String(format: "$%.2f", r.cost))")
+                    .font(.system(size: Theme.fontSize(11), weight: .medium))
+                    .foregroundStyle(Theme.tSecondary)
+            } else {
+                tokenModelDisclosure(r.models, open: $codexReserveModelsOpen, tint: Theme.codex,
+                                     reasonIncludedInOutput: true)
+            }
         }
     }
 
@@ -1999,7 +2092,8 @@ struct PanelView: View {
                          showsCost: Bool = true, showsCredits: Bool = false,
                          reasonIncludedInOutput: Bool = false,
                          toolID: String? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 11) {
+        let generationOnly = toolID == "workbuddy" || toolID == "workbuddy-ai"
+        return VStack(alignment: .leading, spacing: 11) {
             cardHead(title, tint: tint, sessions: r.sessions, toolID: toolID)
             if r.sessions > 0 {
                 let total = r.in + r.out + r.cr + r.cw + (reasonIncludedInOutput ? 0 : r.reason)
@@ -2009,12 +2103,12 @@ struct PanelView: View {
                     : []
                 metricGrid(showsCost ? [.init("dollarsign.circle", L("≈成本"), estimatedCostLabel(r))] : [],
                     hit: r.hit, extra: creditMetrics + tokenUsageMetrics(r, inclusiveIO: inclusiveIO)
-                        + perfMetrics(r.perf), tint: tint)
+                        + perfMetrics(r.perf, generationOnly: generationOnly), tint: tint)
                 if showsCost { unpricedModelsNote(r.models) }
                 if !r.models.isEmpty {
                     tokenModelDisclosure(r.models, open: modelsOpen, tint: tint,
                                          reasonIncludedInOutput: reasonIncludedInOutput,
-                                         inclusiveIO: inclusiveIO, perf: r.perf)
+                                         inclusiveIO: inclusiveIO, perf: r.perf, generationOnly: generationOnly)
                 }
             } else {
                 emptyHint
@@ -2053,18 +2147,24 @@ struct PanelView: View {
         }
     }
 
-    /// 平均输出速度、TTFT 中位数两格，只在有样本时出现。速度 = 输出 token 总数 ÷ 生成总时长，
-    /// 拿不到首字时间的请求速度含等待（端到端）；TTFT 有长尾，取中位数。
-    func perfMetrics(_ perf: PerfStat?, includeTTFT: Bool = true, strictCodex: Bool = false) -> [Metric] {
-        guard let perf, perf.n > 0 else { return [] }
-        let includesWait = (perf.en ?? 0) > 0
-        let speedLabel = includesWait ? L("平均输出速度（含等待）") : L("平均输出速度")
-        var items: [Metric] = [.init("gauge.medium", strictCodex ? (includesWait ? L("请求平均速度（含等待）") : L("生成阶段速度（日志估算）")) : speedLabel, Fmt.tps(perf.tps),
-                                     help: includesWait
-                                       ? L("输出 token 总数 ÷ 记录耗时；%@ 个请求中，%@ 个包含首字等待，无法还原纯生成速度", perf.n, perf.en ?? 0)
-                                       : L("输出 token 总数 ÷ 生成总时长，来自 %@ 个请求；拿不到首字时间的请求按整个请求的耗时算", perf.n))]
-        if strictCodex && perf.overall.codexTimingBasis == nil { items = [] }
-        if includeTTFT, let ttft = perf.ttft {
+    func perfMetrics(_ perf: PerfStat?, includeTTFT: Bool = true, generationOnly: Bool = false,
+                     speedDetails: (() -> Void)? = nil) -> [Metric] {
+        var items: [Metric] = []
+        if generationOnly {
+            let generation = perf?.generation
+            let value = generation?.speed.map(Fmt.tps) ?? "—"
+            let help = generation.map { L("首个输出到结束的速度估算，来自 %@ 个有效请求，首字等待单独计入 TTFT。", $0.n) }
+                ?? L("暂无有效的生成阶段计时")
+            items.append(.init("gauge.medium", L("生成阶段速度"), value, help: help, action: speedDetails))
+        } else if let perf, perf.n > 0 {
+            let includesWait = (perf.en ?? 0) > 0
+            let label = includesWait ? L("平均输出速度（含等待）") : L("平均输出速度")
+            items.append(.init("gauge.medium", label, Fmt.tps(perf.tps),
+                               help: includesWait
+                                 ? L("输出 token 总数 ÷ 记录耗时；%@ 个请求中，%@ 个包含首字等待，无法还原纯生成速度", perf.n, perf.en ?? 0)
+                                 : L("输出 token 总数 ÷ 生成总时长，来自 %@ 个请求；拿不到首字时间的请求按整个请求的耗时算", perf.n)))
+        }
+        if includeTTFT, let perf, let ttft = perf.ttft {
             items.append(.init("timer", L("TTFT 中位数"), Fmt.seconds(ttft),
                                help: L("首字延迟：从发出请求到收到第一个 token 的时间，%@ 个请求的中位数", perf.tn ?? perf.n)))
         }
@@ -2096,10 +2196,13 @@ struct PanelView: View {
     private func inactiveToolsLine(_ cards: [ToolCardItem]) -> some View {
         let inactive = cards.filter { $0.visible && !$0.active }.map(\.name)
         if !inactive.isEmpty {
-            Text(L("未检测到本地数据: %@", inactive.joined(separator: " · ")))
-                .font(.system(size: Theme.fontSize(9)))
-                .foregroundStyle(Theme.tTertiary)
-                .frame(maxWidth: .infinity)
+            DisclosureGroup(L("暂无数据的工具 · %@", String(inactive.count)), isExpanded: $showInactiveTools) {
+                Text(L("未检测到本地数据: %@", inactive.joined(separator: " · ")))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 5)
+            }
+            .font(.system(size: Theme.fontSize(10)))
+            .foregroundStyle(Theme.tTertiary)
         }
     }
 
@@ -2190,10 +2293,15 @@ struct PanelView: View {
     }
 
     // MARK: - 复用片段
-    struct Metric { var icon, label, value: String; var help: String?
-        init(_ i: String, _ l: String, _ v: String, help: String? = nil) {
-            icon = i; label = l; value = v; self.help = help
-        } }
+    struct Metric {
+        var icon, label, value: String
+        var help: String?
+        var action: (() -> Void)?
+        init(_ icon: String, _ label: String, _ value: String, help: String? = nil, action: (() -> Void)? = nil) {
+            self.icon = icon; self.label = label; self.value = value
+            self.help = help; self.action = action
+        }
+    }
 
     private enum MetricGridCell: Identifiable {
         case metric(Metric)
@@ -2295,8 +2403,21 @@ struct PanelView: View {
             ForEach(cells) { cell in
                 switch cell {
                 case .metric(let metric):
-                    MetricCell(icon: metric.icon, label: metric.label,
-                               value: metric.value, tint: tint, help: metric.help)
+                    let content = MetricCell(icon: metric.icon, label: metric.label,
+                                             value: metric.value, tint: tint, help: metric.help)
+                    if let action = metric.action {
+                        Button(action: action) {
+                            content.overlay(alignment: .bottomTrailing) {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: Theme.fontSize(8), weight: .semibold))
+                                    .foregroundStyle(tint)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint(L("查看模型速度"))
+                    } else {
+                        content
+                    }
                 case .cacheHit(let value):
                     RingMetricCell(value: value, label: "Cache Hit", tint: tint)
                 }
@@ -2331,7 +2452,7 @@ struct PanelView: View {
                               reasonIncludedInOutput: Bool = false,
                               inclusiveIO: Bool = false,
                               periodLabel: String? = nil,
-                              perf: PerfStat? = nil, strictCodex: Bool = false) -> some View {
+                              perf: PerfStat? = nil, generationOnly: Bool = false) -> some View {
         Button {
             open.wrappedValue.toggle()
         } label: {
@@ -2420,7 +2541,7 @@ struct PanelView: View {
                                            tokReason: m.reason,
                                            pin: m.pin, pout: m.pout, pcr: m.pcr, hit: hit, tint: tint,
                                            componentsAreSubtotals: inclusiveIO, priceRef: m.pref,
-                                           perf: perf?.model(named: m.name), strictCodex: strictCodex)
+                                           perf: perf?.model(named: m.name), generationOnly: generationOnly)
                         }
                     }
                 }
@@ -2521,7 +2642,7 @@ struct PanelView: View {
     func modelDetailRow(tokIn: Int, tokOut: Int, tokCR: Int, tokCW: Int, tokReason: Int = 0,
                          pin: Double, pout: Double, pcr: Double = 0, hit: Double = 0, tint: Color,
                          componentsAreSubtotals: Bool = false, priceRef: String? = nil,
-                         perf: PerfModelStat? = nil, strictCodex: Bool = false) -> some View {
+                         perf: PerfModelStat? = nil, generationOnly: Bool = false) -> some View {
         // 跟卡片上的指标一个规格：字号随面板字号设置，数值用主色，标签用次级色。
         // 以前固定 8.5 / 9 号加三级灰，叠在半透明底色上看着发虚。
         let tagFont = Font.system(size: Theme.fontSize(10), weight: .semibold, design: .monospaced)
@@ -2545,26 +2666,33 @@ struct PanelView: View {
                     detailTag("◉ \(Fmt.human(tokReason))", label: componentsAreSubtotals ? L("其中推理") : L("推理"),
                               tagFont: tagFont, labelFont: labelFont, bg: bg, border: border)
                 }
-                if let perf, !strictCodex || perf.codexTimingBasis != nil || perf.ttft != nil {
-                    HStack(spacing: 2) {
-                        if !strictCodex || perf.codexTimingBasis != nil {
-                            Text(strictCodex ? (perf.codexTimingBasis == .request ? L("请求平均速度（含等待）") : L("生成阶段速度（日志估算）")) : ((perf.en ?? 0) > 0 ? L("平均速度（含等待）") : L("平均速度"))).font(labelFont).foregroundStyle(Theme.tSecondary)
-                            Text(Fmt.tps(perf.tps)).font(tagFont).foregroundStyle(tint)
+                if let perf {
+                    let speed = generationOnly ? perf.generation?.speed : perf.tps
+                    let label = generationOnly ? L("生成阶段速度")
+                        : ((perf.en ?? 0) > 0 ? L("平均速度（含等待）") : L("平均速度"))
+                    Group {
+                        if let speed {
+                            HStack(spacing: 2) {
+                                Text(label).font(labelFont).foregroundStyle(Theme.tSecondary)
+                                Text(Fmt.tps(speed)).font(tagFont).foregroundStyle(tint).fixedSize()
+                            }
+                            .help(generationOnly
+                                  ? L("首个输出到结束的速度估算，来自 %@ 个有效请求，首字等待单独计入 TTFT。", perf.generation?.n ?? 0)
+                                  : (perf.en ?? 0) > 0
+                                    ? L("输出 token 总数 ÷ 记录耗时；%@ 个请求中，%@ 个包含首字等待，无法还原纯生成速度", perf.n, perf.en ?? 0)
+                                    : L("平均输出速度来自 %@ 个请求", perf.n))
                         }
                         if let ttft = perf.ttft {
-                            if !strictCodex || perf.codexTimingBasis != nil { Text("·").font(tagFont).foregroundStyle(tint.opacity(0.6)) }
-                            Text(L("TTFT 中位数")).font(labelFont).foregroundStyle(Theme.tSecondary)
-                            Text(Fmt.seconds(ttft)).font(tagFont).foregroundStyle(tint)
+                            HStack(spacing: 2) {
+                                Text(L("TTFT 中位数")).font(labelFont).foregroundStyle(Theme.tSecondary)
+                                Text(Fmt.seconds(ttft)).font(tagFont).foregroundStyle(tint).fixedSize()
+                            }
+                            .help(L("首字延迟：从发出请求到收到第一个 token 的时间，%@ 个请求的中位数", perf.tn ?? perf.n))
                         }
                     }
                     .padding(.horizontal, 6).padding(.vertical, 2.5)
                     .background(Capsule().fill(bg))
                     .overlay(Capsule().strokeBorder(border, lineWidth: 0.5))
-                    .help((perf.en ?? 0) > 0
-                          ? L("输出 token 总数 ÷ 记录耗时；%@ 个请求中，%@ 个包含首字等待，无法还原纯生成速度", perf.n, perf.en ?? 0)
-                          : perf.ttft == nil
-                            ? L("平均输出速度来自 %@ 个请求", perf.n)
-                            : L("平均输出速度来自 %@ 个请求，TTFT 中位数来自其中 %@ 个", perf.n, perf.tn ?? perf.n))
                 }
                 if hit > 0 {
                     HStack(spacing: 2) {
@@ -2645,7 +2773,10 @@ struct PanelView: View {
             var rows: [[RowItem]] = [[]]
             var x: CGFloat = 0
             for sv in subviews {
-                let size = sv.sizeThatFits(.unspecified)
+                let ideal = sv.sizeThatFits(.unspecified)
+                // A single long tag must also fit the row, not just wrap as a unit.
+                let size = ideal.width > maxW
+                    ? sv.sizeThatFits(ProposedViewSize(width: maxW, height: nil)) : ideal
                 if !rows[rows.count - 1].isEmpty && x + size.width > maxW {
                     rows.append([])
                     x = 0
@@ -3149,9 +3280,14 @@ struct PanelView: View {
         settingsSection("arrow.triangle.2.circlepath", L("版本与更新")) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L("当前版本 %@", Updater.releaseTag))
+                    Text(L("当前版本 %@", Self.displayVersion))
                         .font(.system(size: Theme.fontSize(10), weight: .medium))
                         .foregroundStyle(Theme.tPrimary)
+                    if Updater.isLocalBuild {
+                        Text(L("本地修订 %@", Self.buildVersion))
+                            .font(.system(size: Theme.fontSize(8.5)))
+                            .foregroundStyle(Theme.tSecondary)
+                    }
                     Text(Updater.isLocalBuild ? L("本地验证版不自动检查，可手动检查") : L("启动时自动检查，也可在这里手动检查"))
                         .font(.system(size: Theme.fontSize(8.5)))
                         .foregroundStyle(Theme.tTertiary)
@@ -4100,7 +4236,7 @@ struct PanelView: View {
                     Text(L("设置"))
                         .font(.system(size: Theme.fontSize(15), weight: .bold, design: .rounded))
                         .foregroundStyle(Theme.tPrimary)
-                    Text("\(Updater.releaseTag) · \(Self.buildVersion)")
+                    Text("\(Self.displayVersion) · \(Self.buildVersion)")
                         .font(.system(size: Theme.fontSize(9), design: .monospaced))
                         .foregroundStyle(Theme.tTertiary)
                     headerUpdateControl
@@ -4466,6 +4602,11 @@ struct PanelView: View {
             lines.append(result.stderr.prefix(600).description)
         }
         return lines.joined(separator: "\n")
+    }
+
+    static var displayVersion: String {
+        guard Updater.isLocalBuild else { return Updater.releaseTag }
+        return Updater.releaseTag + "+ · " + L("含 %@ 精选修复", "v1.0.60")
     }
 
     static var buildVersion: String {

@@ -25,6 +25,8 @@ struct QuotaCycle: Codable, Identifiable {
     var devices: [String: Int]
     var approx: Bool
     var current: Bool
+    var projection_available: Bool?
+    var matched_reset: Int?
 
     var id: String { "\(tool)-\(start)" }
     var isMonthly: Bool { window == "month" }
@@ -32,15 +34,23 @@ struct QuotaCycle: Codable, Identifiable {
     /// 重锚会把周期截短,月窗口也有长短 —— 照实标出来。
     var durationDays: Double { Double(end - start) / 86400 }
 
-    /// 一个满额度大约值多少 token —— 按当前进度外推。太早期外推没意义。
-    var projectedTotal: Int? {
-        guard let used = used_pct, used >= 3, tokens > 0 else { return nil }
-        return Int(Double(tokens) / used * 100)
+    private var projectionUsage: Double? {
+        guard projection_available != false, let used = used_pct, used.isFinite,
+              used > 0, used <= 100 else { return nil }
+        guard used >= 3 else { return nil }
+        return used
     }
 
-    /// 照当前进度外推整个周期的成本，口径同 projectedTotal。
+    /// 按有效读数估算满额度容量。
+    var projectedTotal: Int? {
+        guard let used = projectionUsage, tokens > 0 else { return nil }
+        let projected = Double(tokens) / used * 100
+        return projected.isFinite && projected < Double(Int.max) ? Int(projected) : nil
+    }
+
+    /// 按相同额度比例估算用满时的 API 成本。
     var projectedCost: Double? {
-        guard let used = used_pct, used.isFinite, used >= 3,
+        guard let used = projectionUsage,
               let cost, cost.isFinite, cost > 0 else { return nil }
         let projected = cost / used * 100
         return projected.isFinite ? projected : nil
@@ -65,13 +75,15 @@ struct QuotaDetailPayload: Codable {
     var missing: [String]
     var now: Int
 
-    /// 与采集器的 120 秒重置抖动容差一致；过期周期仍然不能配到新读数。
+    /// 仅接受正常抖动或采集器为该周期确认的临时校正值。
     func currentCycle(for tool: String, endingAt reset: Int?,
                       at now: Int = Int(Date().timeIntervalSince1970)) -> QuotaCycle? {
         guard let reset, reset > now else { return nil }
         return cycles.first {
             $0.tool == tool && $0.current && $0.start <= now && $0.end > now &&
-                abs(Double($0.end) - Double(reset)) <= 120
+                (abs(Double($0.end) - Double(reset)) <= 120 ||
+                 ($0.matched_reset == reset && $0.used_pct != nil &&
+                  abs(Double($0.end) - Double(reset)) <= 600))
         }
     }
 }
@@ -106,6 +118,16 @@ final class QuotaDetailRepository: ObservableObject {
         // 脚本要跑 1~3 秒,先把上次的结果摆出来,别让人对着空面板等。
         payload = (try? Data(contentsOf: fileURL))
             .flatMap { try? JSONDecoder().decode(QuotaDetailPayload.self, from: $0) }
+            .map { cached in
+                guard !readOnly else { return cached }
+                var sanitized = cached
+                // Older detail caches use a historical peak for the current cycle.
+                for index in sanitized.cycles.indices
+                    where sanitized.cycles[index].current && sanitized.cycles[index].projection_available == nil {
+                    sanitized.cycles[index].used_pct = nil
+                }
+                return sanitized
+            }
     }
 
     func load(force: Bool = false) {

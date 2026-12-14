@@ -39,6 +39,18 @@ struct QuotaDetailCheck {
         numeric.cost = Double.greatestFiniteMagnitude
         numeric.used_pct = 3
         expect(numeric.projectedCost == nil, "overflowing projection hidden")
+        let oldCache = QuotaDetailRepository(fileURL: URL(fileURLWithPath: CommandLine.arguments[1]))
+        expect(oldCache.payload?.cycles.first?.tokens == 100, "keep cached tokens")
+        expect(oldCache.payload?.cycles.first?.used_pct == nil, "hide old peak")
+        var ended = monthly
+        ended.projection_available = false
+        expect(ended.projectedTotal == nil && ended.projectedCost == nil, "disabled projection")
+        var drift = legacy
+        drift.matched_reset = 1431
+        let corrected = QuotaDetailPayload(daily: [], cycles: [drift], devices: [], missing: [], now: 1000)
+        expect(corrected.currentCycle(for: "claude", endingAt: 1431, at: 1000) != nil, "observed correction")
+        expect(corrected.currentCycle(for: "claude", endingAt: 1432, at: 1000) == nil, "unobserved correction")
+        expect(corrected.currentCycle(for: "claude", endingAt: 1431, at: 1101) == nil, "expired stable window")
         let p = QuotaDetailPayload(daily: [], cycles: [legacy], devices: [], missing: [], now: 1000)
         expect(p.currentCycle(for: "claude", endingAt: 1100, at: 1000) != nil, "matching reset")
         expect(p.currentCycle(for: "claude", endingAt: 1160, at: 1000) != nil, "tolerate positive 60-second drift")

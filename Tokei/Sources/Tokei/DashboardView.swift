@@ -252,6 +252,10 @@ final class DashboardRepository: ObservableObject {
         payloads[period.rawValue]
     }
 
+    func discardPendingRefreshes() {
+        forcedReloadPending.removeAll()
+    }
+
     func load(_ period: WrappedPeriod, force: Bool = false) {
         let key = period.rawValue
         if !force, let loaded = loadedAt[key], Date().timeIntervalSince(loaded) < freshness {
@@ -340,7 +344,7 @@ struct DashboardView: View {
         .onAppear { loadData(showLoading: true) }
         .onChange(of: store.showAllDevices) { _ in applyCachedScope(animated: true) }
         .onChange(of: store.syncEnabled) { _ in applyCachedScope(animated: true) }
-        .onReceive(store.$usage) { _ in
+        .onReceive(store.visibleUsageUpdates) { _ in
             applyCachedScope(animated: false)
             // Provider model days are written by the main refresh. Reload the
             // lightweight dashboard aggregation after that refresh completes so

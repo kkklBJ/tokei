@@ -18,6 +18,7 @@ struct QuotaHistoryPoint: Codable, Equatable, Identifiable {
     var codexWeekResetAt: Int?
     var claudeReadingAt: Int?
     var codexReadingAt: Int?
+    var fromCodexLog: Bool? = nil
     var claudeActivity: [QuotaModelActivity] = []
     var codexActivity: [QuotaModelActivity] = []
 
@@ -73,20 +74,38 @@ private struct QuotaHistoryState: Codable {
 }
 
 final class QuotaHistoryStore: ObservableObject {
-    static let shared = QuotaHistoryStore()
+    static let shared = QuotaHistoryStore(archiveURL: FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".tokei/quota_history_archive.json"))
 
     @Published private(set) var points: [QuotaHistoryPoint]
 
     private let fileURL: URL
     private let retentionSeconds: Int
+    // Keep the collector's seven-day file unchanged. Rotate older observations
+    // once a day instead of rewriting a month of snapshots every minute.
+    private let archiveURL: URL?
+    private var archive: [QuotaHistoryPoint] = []
+    private var rotatedDay: Int?
+    private let persistenceQueue = DispatchQueue(label: "tokei.history.persistence", qos: .utility)
     private var state: QuotaHistoryState
 
     init(
         fileURL: URL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".tokei/quota_history.json"),
-        retentionHours: Int = 24 * 7
+        retentionHours: Int = 24 * 7, archiveURL: URL? = nil
     ) {
         self.fileURL = fileURL
+        self.archiveURL = archiveURL
+        if let archiveURL, FileManager.default.fileExists(atPath: archiveURL.path) {
+            do {
+                archive = try JSONDecoder().decode([QuotaHistoryPoint].self,
+                    from: Data(contentsOf: archiveURL)).sorted { $0.timestamp < $1.timestamp }
+            } catch {
+                // Preserve a damaged archive for recovery.
+                rotatedDay = -1
+                fputs("Tokei quota archive unavailable: \(error)\n", stderr)
+            }
+        }
         retentionSeconds = max(24, retentionHours) * 60 * 60
         state = Self.loadState(from: fileURL)
         points = state.points.sorted { $0.timestamp < $1.timestamp }
@@ -95,12 +114,14 @@ final class QuotaHistoryStore: ObservableObject {
     func record(_ capture: QuotaCapture, at date: Date = Date()) {
         let minute = Int(date.timeIntervalSince1970 / 60) * 60
         let day = Int(Calendar.current.startOfDay(for: date).timeIntervalSince1970)
+        if archiveURL != nil, rotatedDay != day, rotatedDay != -1 {
+            rotateHistory(day: day, minute: minute)
+        }
         let cutoff = minute - retentionSeconds
         var changed = false
 
-        let retained = points.filter { $0.timestamp >= cutoff }
-        if retained != points {
-            points = retained
+        if let first = points.first, first.timestamp < cutoff {
+            points.removeFirst(points.prefix { $0.timestamp < cutoff }.count)
             changed = true
         }
 
@@ -187,6 +208,45 @@ final class QuotaHistoryStore: ObservableObject {
         }
     }
 
+    private func rotateHistory(day: Int, minute: Int) {
+        guard let url = archiveURL else { return }
+        let cutoff = minute - 30 * 86400
+        // Keep two days of overlap so a missed midnight or sleep loses no samples.
+        let upper = minute - max(0, retentionSeconds - 2 * 86400)
+        let first = points.first?.timestamp ?? Int.max
+        archive = archive.filter { $0.timestamp >= cutoff && $0.timestamp < first }
+            + points.filter { $0.timestamp >= cutoff && $0.timestamp < upper }
+        rotatedDay = day
+        guard !archive.isEmpty || FileManager.default.fileExists(atPath: url.path) else { return }
+        persistenceQueue.async { [archive] in
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                        withIntermediateDirectories: true)
+                try JSONEncoder().encode(archive).write(to: url, options: .atomic)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            } catch {
+                fputs("Tokei quota archive write failed: \(error)\n", stderr)
+            }
+        }
+    }
+
+    func flushPendingWrites() { persistenceQueue.sync {} }
+
+    var earliestObservation: Date? {
+        (archive.first ?? points.first).map { Date(timeIntervalSince1970: Double($0.timestamp)) }
+    }
+
+    func chartPoints(from start: Date, through end: Date) -> [QuotaHistoryPoint] {
+        let lo = Int(start.timeIntervalSince1970.rounded(.up))
+        let hi = Int(end.timeIntervalSince1970)
+        let boundary = points.first?.timestamp ?? Int.max
+        var result = lo < boundary ? archive.filter {
+            $0.timestamp >= lo && $0.timestamp < boundary && $0.timestamp <= hi
+        } : []
+        result.append(contentsOf: points.filter { $0.timestamp >= lo && $0.timestamp <= hi })
+        return result
+    }
+
     func points(since date: Date) -> [QuotaHistoryPoint] {
         let cutoff = Int(date.timeIntervalSince1970)
         return points.filter { $0.timestamp >= cutoff }
@@ -211,17 +271,20 @@ final class QuotaHistoryStore: ObservableObject {
     }
 
     private func saveState() {
-        let directory = fileURL.deletingLastPathComponent()
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(state)
-            try data.write(to: fileURL, options: .atomic)
-            try? FileManager.default.setAttributes(
-                [.posixPermissions: 0o600],
-                ofItemAtPath: fileURL.path
-            )
-        } catch {
-            fputs("Tokei quota history write failed: \(error)\n", stderr)
+        // Publish points immediately and write immutable snapshots in capture order.
+        persistenceQueue.async { [fileURL, state] in
+            do {
+                try FileManager.default.createDirectory(
+                    at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true
+                )
+                let data = try JSONEncoder().encode(state)
+                try data.write(to: fileURL, options: .atomic)
+                try? FileManager.default.setAttributes(
+                    [.posixPermissions: 0o600], ofItemAtPath: fileURL.path
+                )
+            } catch {
+                fputs("Tokei quota history write failed: \(error)\n", stderr)
+            }
         }
     }
 

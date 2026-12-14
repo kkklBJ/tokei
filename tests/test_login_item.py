@@ -29,6 +29,7 @@ class LoginItemManagerTests(unittest.TestCase):
             )
             result = subprocess.run(
                 [str(binary)],
+                timeout=20,
                 check=True,
                 capture_output=True,
                 text=True,

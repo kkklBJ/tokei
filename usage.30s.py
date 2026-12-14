@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# TOKEI_COLLECTOR_REVISION=16
+# TOKEI_COLLECTOR_REVISION=19
 # <bitbar.title>AI Usage Bar</bitbar.title>
 # <bitbar.version>v0.1</bitbar.version>
 # <bitbar.author>local</bitbar.author>
@@ -1609,6 +1609,19 @@ def _ledger_perf_values(left, right, subtract=False):
         if "kn" in a or "kn" in b:
             stats["kn"] = max(int(a.get("kn", 0) or 0) + sign * int(b.get("kn", 0) or 0), 0)
         stats["g"] = max(round(float(a.get("g", 0) or 0) + sign * float(b.get("g", 0) or 0), 3), 0.0)
+        generation_a, generation_b = a.get("generation"), b.get("generation")
+        if (generation_a or generation_b) and not (
+                subtract and b.get("n") and not generation_b):
+            aa, bb = generation_a or {}, generation_b or {}
+            generation = {
+                "o": int(aa.get("o", 0)) + sign * int(bb.get("o", 0)),
+                "g": round(float(aa.get("g", 0)) + sign * float(bb.get("g", 0)), 3),
+                "n": int(aa.get("n", 0)) + sign * int(bb.get("n", 0)),
+            }
+            if (0 < generation["n"] <= stats["n"] and
+                    0 < generation["o"] <= stats["o"] and
+                    0 < generation["g"] <= stats["g"] + 0.001):
+                stats["generation"] = generation
         for key in ("th", "t"):
             hist_a, hist_b = a.get(key), b.get(key)
             if not hist_a and not hist_b:
@@ -2132,18 +2145,33 @@ def _perf_ttft_bounds(bucket):
             _PERF_TTFT_BASE * _PERF_TTFT_RATIO ** bucket)
 
 
-def _perf_add(perf, model, out_tokens, gen_seconds, ttft_seconds=None, *, includes_wait=False):
+def _perf_sample(out_tokens, seconds):
     try:
         out = int(out_tokens or 0)
-        gen = float(gen_seconds or 0)
+        elapsed = float(seconds or 0)
     except (TypeError, ValueError, OverflowError):
+        return None
+    if (out < _PERF_MIN_OUTPUT or not 0.2 < elapsed <= _PERF_MAX_SECONDS
+            or out / elapsed > _PERF_MAX_TPS):
+        return None
+    return out, elapsed
+
+
+def _perf_accumulate(stats, out, seconds, count=1):
+    stats["o"] = stats.get("o", 0) + out
+    stats["g"] = round(stats.get("g", 0.0) + seconds, 3)
+    stats["n"] = stats.get("n", 0) + count
+
+
+def _perf_add(perf, model, out_tokens, gen_seconds, ttft_seconds=None, *,
+              includes_wait=False, track_generation=False):
+    sample = _perf_sample(out_tokens, gen_seconds)
+    if sample is None:
         return False
-    if out < _PERF_MIN_OUTPUT or not 0.2 < gen <= _PERF_MAX_SECONDS or out / gen > _PERF_MAX_TPS:
-        return False
-    stats = perf.setdefault(model or "unknown", {"o": 0, "g": 0.0, "n": 0})
-    stats["o"] += out
-    stats["g"] = round(stats["g"] + gen, 3)
-    stats["n"] += 1
+    stats = perf.setdefault(model or "unknown", {})
+    _perf_accumulate(stats, *sample)
+    if track_generation and includes_wait is False:
+        _perf_accumulate(stats.setdefault("generation", {}), *sample)
     if isinstance(includes_wait, bool):
         stats["kn"] = stats.get("kn", 0) + 1
     if includes_wait:
@@ -2167,6 +2195,10 @@ def _perf_merge(dst, src):
         target["o"] += int(stats.get("o", 0) or 0)
         target["g"] = round(target["g"] + float(stats.get("g", 0) or 0), 3)
         target["n"] += int(stats.get("n", 0) or 0)
+        generation = stats.get("generation")
+        if generation:
+            _perf_accumulate(target.setdefault("generation", {}),
+                             generation["o"], generation["g"], generation["n"])
         if stats.get("en"):
             target["en"] = int(target.get("en", 0) or 0) + int(stats["en"])
         if "kn" in stats:
@@ -2252,7 +2284,8 @@ def _perf_summary(perf, name=None):
                 "n": stats["n"], "o": stats["o"], "g": round(stats["g"], 3),
                 "tn": sum(hist.values()), "th": {str(bucket): hist[bucket] for bucket in sorted(hist)},
                 "en": min(int(stats.get("en", 0) or 0), stats["n"]),
-                "kn": min(int(stats["kn"]), stats["n"]) if "kn" in stats else None}
+                "kn": min(int(stats["kn"]), stats["n"]) if "kn" in stats else None,
+                **({"generation": stats["generation"]} if stats.get("generation") else {})}
 
     overall = one(total.get("*"))
     if not overall:
@@ -2612,6 +2645,20 @@ def _claude_attach_perf(events, when, via=None):
         event.pop("think_ms", None)
 
 
+def _claude_local_zone():
+    # macOS 上无参数 astimezone() 会为每条历史事件重新查询系统时区。
+    # 每批只读一次完整规则（含历史夏令时），下次扫描仍能跟随系统切换。
+    # 显式 TZ 可能是 POSIX 规则，交给系统解释。
+    if os.name != "posix" or "TZ" in os.environ:
+        return None
+    try:
+        from zoneinfo import ZoneInfo
+        with open("/etc/localtime", "rb") as source:
+            return ZoneInfo.from_file(source)
+    except (ImportError, OSError, ValueError, EOFError, struct.error):
+        return None
+
+
 def scan_claude(bounds, cache):
     fc = cache.setdefault("claude", {})
     changed = False
@@ -2675,11 +2722,12 @@ def scan_claude(bounds, cache):
                "proj": entry.get("proj")}
         for path, entry in fc.items()
     }
+    local_zone = _claude_local_zone()
     for path, event in selected_events:
         dt = parse_ts(event.get("timestamp", ""))
         if dt is None:
             continue
-        dt = dt.astimezone()
+        dt = dt.astimezone(local_zone) if dt.tzinfo is not None else dt.astimezone()
         day_key = dt.date().isoformat()
         aggregate = aggregates[path]
         if not aggregate["proj"] and event.get("cwd"):
@@ -3514,7 +3562,16 @@ def _codex_event_metadata(events):
     }
 
 
-def _codex_days_from_cached_events(file_path, start_index=0, event_count=None, seen_responses=None):
+def _codex_generation_sample(event):
+    # Old events could flag a fallback as generation if a malformed first item
+    # followed the usage timestamp. A recorded TTFT proves the first-item branch.
+    if len(event) > 15 and event[15] is False and event[14] is not None:
+        return _perf_sample(event[8], event[13])
+    return None
+
+
+def _codex_days_from_cached_events(
+        file_path, start_index=0, event_count=None, seen_responses=None, *, generation_only=False):
     days = {}
     limit = None if event_count is None else max(int(event_count) - start_index, 0)
     for event in _iter_codex_cached_events(
@@ -3524,7 +3581,13 @@ def _codex_days_from_cached_events(file_path, start_index=0, event_count=None, s
             if response_id in seen_responses:
                 continue
             seen_responses.add(response_id)
-        _codex_add_event(days, event)
+        if generation_only:
+            sample = _codex_generation_sample(event)
+            if sample and not _codex_is_unmetered_model(event[11]):
+                totals = days.setdefault(event[1], {}).setdefault(event[11] or "unknown", {})
+                _perf_accumulate(totals, *sample)
+        else:
+            _codex_add_event(days, event)
     return days
 
 
@@ -3815,7 +3878,8 @@ def _codex_add_event(days, event):
     if len(event) > 13 and event[13]:
         _perf_add(day.setdefault("perf", {}), model, lo, event[13],
                   event[14] if len(event) > 14 else None,
-                  includes_wait=event[15] if len(event) > 15 else None)
+                  includes_wait=event[15] if len(event) > 15 else None,
+                  track_generation=len(event) > 14 and event[14] is not None)
     try:
         hour = datetime.fromisoformat(event[0]).astimezone().hour
         amount = li + lo
@@ -4200,16 +4264,37 @@ def _codex_backfill_reserve_mirror(file_path, events, entry, mirror):
     return False
 
 
-def _codex_link_segment_mirrors(file_cache):
+def _codex_link_segment_mirrors(file_cache, cache):
     """Give dual-written events one response ID across resumed thread segments."""
     groups = {}
     for path, entry in file_cache.items():
         if isinstance(entry, dict):
             groups.setdefault(entry.get("session_id") or path, []).append(path)
 
+    def sidecar_signature(paths):
+        # The iteration order decides which identical event supplies the ID.
+        try:
+            fingerprints = []
+            for path in paths:
+                st = os.stat(_codex_event_cache_path(path))
+                fingerprints.append(
+                    (path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+                )
+            return hashlib.sha256(json.dumps(fingerprints, separators=(",", ":")).encode()).hexdigest()
+        except OSError:
+            return None
+
+    previous = cache.get("_codex_segment_mirrors")
+    if not isinstance(previous, dict):
+        previous = {}
+    checked = {}
     changed_paths = set()
-    for paths in groups.values():
+    for session, paths in groups.items():
         if len(paths) < 2:
+            continue
+        signature = sidecar_signature(paths)
+        if signature and signature == previous.get(session):
+            checked[session] = signature
             continue
         loaded = {}
         identified = {}
@@ -4244,9 +4329,17 @@ def _codex_link_segment_mirrors(file_cache):
                     if _codex_reclassify_reserve_event(response_event):
                         changed_paths.add(response_path)
 
-        for path in changed_paths.intersection(paths):
+        changed_segments = changed_paths.intersection(paths)
+        for path in changed_segments:
             entry = file_cache[path]
             entry["event_cache_size"] = _codex_write_event_cache(path, loaded[path])
+        # Only cache completed checks of unchanged sidecars. A repair or an
+        # interruption leaves this group eligible for the next scan.
+        if not changed_segments and signature and signature == sidecar_signature(paths):
+            checked[session] = signature
+    if checked != previous:
+        cache["_codex_segment_mirrors"] = checked
+        cache["_dirty"] = True
     return changed_paths
 
 
@@ -4925,6 +5018,46 @@ def _codex_perf_backfill_targets(file_cache, paths, now=None):
     return targets
 
 
+def _codex_backfill_generation(entries, session_groups, today):
+    """Refresh just generation counters from recent committed event sidecars."""
+    remaining = 8 * 1024 * 1024
+    cutoff = (today - timedelta(days=7)).isoformat()
+    changed = False
+    by_recency = sorted(session_groups.values(), key=lambda paths: max(
+        entries[path].get("last_event_ts") or "" for path in paths), reverse=True)
+    for paths in by_recency:
+        if not any((entries[path].get("last_event_ts") or "") >= cutoff for path in paths):
+            break
+        if all(entries[path].get("generation_perf_ready") for path in paths):
+            continue
+        size = sum(max(int(entries[path].get("event_cache_size") or 0), 0) for path in paths)
+        if size > remaining:
+            continue
+        remaining -= size
+        seen = set()
+        replay = {}
+        try:
+            for path in sorted(paths):
+                entry = entries[path]
+                replay[path] = _codex_days_from_cached_events(
+                    path, start_index=int(entry.get("drop_count") or 0),
+                    event_count=entry.get("event_count"), seen_responses=seen,
+                    generation_only=True)
+        except (OSError, TypeError, ValueError):
+            continue
+        for path, days in replay.items():
+            entry = entries[path]
+            for day_key, day in (entry.get("deduped_days") or {}).items():
+                for model, stats in (day.get("perf") or {}).items():
+                    totals = days.get(day_key, {}).get(model)
+                    if (totals and totals["n"] <= stats["n"] and totals["o"] <= stats["o"]
+                            and totals["g"] <= stats["g"] + 0.001):
+                        stats["generation"] = totals
+            entry["generation_perf_ready"] = True
+        changed = True
+    return changed
+
+
 def scan_codex(bounds, cache, local_only=False):
     ledger_touch("codex")
     fc = cache.setdefault("codex", {})
@@ -5170,17 +5303,20 @@ def scan_codex(bounds, cache, local_only=False):
                         # 这个请求的计时：有首字时间就算纯生成（并给出首字延迟），否则算端到端
                         end_ms = ts.timestamp() * 1000
                         gen = ttft = None
+                        includes_wait = None
                         if perf_first is not None and end_ms > perf_first:
+                            includes_wait = False
                             gen = round((end_ms - perf_first) / 1000, 3)
                             if perf_trigger is not None and perf_first >= perf_trigger:
                                 ttft = round((perf_first - perf_trigger) / 1000, 3)
                         elif perf_trigger is not None and end_ms > perf_trigger:
+                            includes_wait = True
                             gen = round((end_ms - perf_trigger) / 1000, 3)
                         # timestamp, local day, cumulative usage, incremental usage, cost,
                         # model, response id, generation seconds, time to first token
                         if li or lc or lo or lr:
                             events.append([ts.isoformat(), dk, *totals, li, lc, lo, lr, cost, model,
-                                           response_id, gen, ttft, perf_first is None])
+                                           response_id, gen, ttft, includes_wait])
                             perf_trigger = perf_first = None
             except OSError:
                 continue
@@ -5246,6 +5382,7 @@ def scan_codex(bounds, cache, local_only=False):
                 "first_event_ts": metadata["first_event_ts"],
                 "last_event_ts": metadata["last_event_ts"],
                 "drop_count": drop_count, "dedupe_open": dedupe_open,
+                "generation_perf_ready": bool(append_from is not None and entry.get("generation_perf_ready")),
                 "canonical": was_canonical,
                 "dedupe_peers": entry.get("dedupe_peers") if isinstance(entry, dict) else None,
             }
@@ -5261,7 +5398,7 @@ def scan_codex(bounds, cache, local_only=False):
         _codex_remove_event_cache(p)
         cache["_dirty"] = True
 
-    linked_paths = _codex_link_segment_mirrors(fc)
+    linked_paths = _codex_link_segment_mirrors(fc, cache)
     if linked_paths:
         dedupe_paths.update(linked_paths)
     # 项目路径按需补齐,让 Codex 参与项目足迹与回顾页。没读到也写空串占位,
@@ -5333,9 +5470,15 @@ def scan_codex(bounds, cache, local_only=False):
             entry["dedupe_open"] = dedupe_open
             entry["deduped_days"] = deduped_days
             cache["_dirty"] = True
+        if not entry.get("generation_perf_ready"):
+            entry["generation_perf_ready"] = True
+            cache["_dirty"] = True
         if entry.get("accounting_version") != _CODEX_ACCOUNTING_VERSION:
             entry["accounting_version"] = _CODEX_ACCOUNTING_VERSION
             cache["_dirty"] = True
+
+    if _codex_backfill_generation(canonical_fc, session_groups, today_d):
+        cache["_dirty"] = True
 
     for f, entry in fc.items():
         days = entry.get("deduped_days", {}) if f in canonical_fc else {}
@@ -12610,8 +12753,11 @@ def _scan_workbuddy_root(bounds, cache, root, tool_key):
         sample = ((timing[1] - timing[0]) / 1000, timing[0] / 1000) if timing \
             else ((record["e2e"], None) if record.get("e2e") else None)
         if sample:
+            track_generation = tool_key in ("workbuddy", "workbuddy_ai")
             for target in (day, ledger_sources[str(identity)][record["date"]]):
-                _perf_add(target.setdefault("perf", {}), record["model"], record["out"], *sample)
+                _perf_add(target.setdefault("perf", {}), record["model"], record["out"], *sample,
+                          includes_wait=track_generation and timing is None,
+                          track_generation=track_generation)
         sessions.setdefault(record["date"], set()).add(record.get("session") or "unknown")
         proj_name = os.path.basename((entry.get("proj") or "").rstrip("/"))
         if proj_name:
@@ -19850,7 +19996,7 @@ def _codex_output_rate_identity(cache=None):
                         {key: entry.get(key) for key in (
                             "sig", "session_id", "forked_from_id", "canonical", "dedupe_peers",
                             "drop_count", "event_count", "event_cache_size", "parsed_size", "parsed_guard")}])
-    return hashlib.sha256(json.dumps(["local", "request_output_v1", 2, entries],
+    return hashlib.sha256(json.dumps(["local", "request_output_v1", 3, entries],
                          sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
@@ -20160,7 +20306,8 @@ def build_codex_output_rate(period="1h", now_epoch=None, _cache=None):
     ready = (isinstance(cache, dict) and cache.get("v") == _SCAN_CACHE_VERSION
              and isinstance(cache.get("codex"), dict))
     result = {"metric": "request_output_v1", "start": start, "end": now, "ready": ready,
-              "partial": False, "points": [], "samples": [],
+              "partial": False, "generation_partial": False,
+              "points": [], "samples": [], "generation_samples": [],
               "identity": _codex_output_rate_identity(cache)}
     if not ready:
         return result
@@ -20219,6 +20366,15 @@ def build_codex_output_rate(period="1h", now_epoch=None, _cache=None):
                     continue
                 key = (int(ts) // 60 * 60, model)
                 buckets[key] = buckets.get(key, 0) + output
+                generation = _codex_generation_sample(row)
+                if generation:
+                    tokens, seconds = generation
+                    identity = f"generation:{session}:{response_id or (path, ts, read)}"
+                    result["generation_samples"].append({
+                        "id": hashlib.sha256(identity.encode()).hexdigest(),
+                        "timestamp": ts, "model": model, "timing": "generation",
+                        "tokens": tokens, "milliseconds": round(seconds * 1000),
+                    })
                 if len(row) >= 10:
                     selected.append((ts, row, response_id, model))
             if read != count:
@@ -20234,6 +20390,7 @@ def build_codex_output_rate(period="1h", now_epoch=None, _cache=None):
         except OSError:
             return 0
 
+    result["generation_partial"] = result["partial"]
     # Keep committed-event deduplication in accounting order above. Timing reads
     # have their own schedule: complete small sources first, reserve a fair share
     # for every remaining source, and redistribute unused shares. One large log
@@ -20263,11 +20420,12 @@ def build_codex_output_rate(period="1h", now_epoch=None, _cache=None):
             result["partial"] = True
         finally:
             budget["remaining"] -= allowance - file_budget["remaining"]
-    result["samples"].sort(key=lambda sample: (sample["timestamp"], sample["id"]))
+    for samples in (result["samples"], result["generation_samples"]):
+        samples.sort(key=lambda sample: (sample["timestamp"], sample["id"]))
     result["points"] = [{"timestamp": ts, "model": model, "output": output}
                         for (ts, model), output in sorted(buckets.items())]
     if _codex_output_rate_identity(cache) != result["identity"]:
-        result["partial"] = True
+        result["partial"] = result["generation_partial"] = True
     return result
 
 
@@ -20417,11 +20575,12 @@ def _quota_claude_events(cache=None):
             for event in entry.get("events", []):
                 all_events.append((path, event))
     events = []
+    local_zone = _claude_local_zone()
     for _path, event in _dedupe_claude_events(all_events):
         dt = parse_ts(event.get("timestamp", ""))
         if dt is None:
             continue
-        dt = dt.astimezone()
+        dt = dt.astimezone(local_zone) if dt.tzinfo is not None else dt.astimezone()
         events.append((int(dt.timestamp()), dt.date().isoformat(),
                        _claude_event_total(event), _quota_cost_value(event.get("cost"))))
     return events
@@ -20598,6 +20757,37 @@ def _quota_tool_reading(source, tool):
     return used, int(reset), int(updated or 0), window
 
 
+def _quota_current_reading(payload, devices, tool, reset, window, now, corrections):
+    """Use a current reading that belongs to this exact quota window."""
+    def matching(source):
+        reading = _quota_tool_reading(source, tool)
+        if reading is None:
+            return None
+        used, reading_reset, updated, reading_window = reading
+        if (type(used) in (int, float) and reading_window == window and reading_reset > now
+                and (abs(reading_reset - reset) <= _QUOTA_ANCHOR_JITTER
+                     or (now - _QUOTA_ANCHOR_CORRECTION <= updated
+                         and corrections.get((tool, window, reading_reset, used)) == reset))
+                and updated <= now + _QUOTA_ANCHOR_JITTER
+                and 0 <= used <= 100):
+            return reading
+        return None
+
+    # Prefer the local reading. A synced device can supply a missing subscription.
+    local = matching(payload)
+    if local is not None:
+        return local
+    peers = (matching(snapshot) for _name, _tools, snapshot, _daily in devices if snapshot)
+    latest = max((reading for reading in peers if reading is not None),
+                 key=lambda reading: reading[2], default=None)
+    return latest
+
+
+def _quota_current_used(payload, devices, tool, reset, window, now):
+    reading = _quota_current_reading(payload, devices, tool, reset, window, now, {})
+    return reading[0] if reading else None
+
+
 def _load_quota_anchors():
     try:
         with open(_QUOTA_ANCHOR_FILE, encoding="utf-8") as f:
@@ -20660,7 +20850,7 @@ def _record_local_quota_readings(payload, now=None):
         _save_quota_anchors(anchors)
 
 
-def _record_quota_anchor(anchors, tool, reset, used, now, confirmed_reset=False, window="week"):
+def _record_quota_anchor(anchors, tool, reset, used, now, confirmed_reset=False, window="week", corrections=None):
     """记下一次额度读数。同一个锚点只留一条,used 取见过的最大值。
 
     额度从有消耗的旧窗口回到 0%,同时 reset 前移到新窗口,已经足以确认提前重置。
@@ -20691,6 +20881,9 @@ def _record_quota_anchor(anchors, tool, reset, used, now, confirmed_reset=False,
             and used >= row.get("max_used", 0))
         if (row.get("window", "week") == window and
                 (abs(int(row.get("reset", 0)) - reset) <= _QUOTA_ANCHOR_JITTER or correction)):
+            # Only reuse a correction accepted during this pass. Never persist aliases.
+            if correction and corrections is not None and abs(row["reset"] - reset) > _QUOTA_ANCHOR_JITTER:
+                corrections[tool, window, reset, used] = row["reset"]
             changed = (
                 row.get("window") != window or
                 used > row.get("max_used", 0) or
@@ -20853,8 +21046,14 @@ def _reconcile_quota_anchor_peaks(anchors, boundaries, now):
                         if abs(int(row["reset"]) - reset) <= _QUOTA_ANCHOR_JITTER), None)
             if own is None:
                 continue
+            # A calculated start can precede the first reading of a re-anchored window.
+            # Untagged minute samples before the first observation may belong to the old reset.
+            first_seen = own.get("first_seen")
+            observed_start = (max(start, first_seen)
+                              if type(first_seen) in (int, float) and math.isfinite(first_seen)
+                              else start)
             observed = [(timestamp, used) for timestamp, used in samples
-                        if start <= timestamp < min(end, now + 1)]
+                        if observed_start <= timestamp < min(end, now + 1)]
             if not observed:
                 continue
             peak = max(used for _timestamp, used in observed)
@@ -20866,7 +21065,7 @@ def _reconcile_quota_anchor_peaks(anchors, boundaries, now):
 
 
 @_with_quota_anchor_lock
-def _quota_cycle_specs(payload, devices, peer_anchors, now):
+def _quota_cycle_specs(payload, devices, peer_anchors, now, corrections=None):
     """→ (能切出周期的工具, 一条锚点都没有的工具, 锚点表)，顺便把这次读到的锚点落盘。
 
     额度是账号级的:本机读不到就用同步过来的(Grok 只在 Air 上登录就属于这种),
@@ -20882,7 +21081,7 @@ def _quota_cycle_specs(payload, devices, peer_anchors, now):
             reading = _quota_tool_reading(snapshot if snapshot else payload, tool)
             if reading:
                 dirty |= _record_quota_anchor(anchors, tool, reading[1], reading[0], now,
-                                              window=reading[3])
+                                              window=reading[3], corrections=corrections)
     boundaries = {tool: [dict(row) for row in rows] for tool, rows in anchors.items()}
     for incoming in peer_anchors:
         _merge_quota_anchors(boundaries, incoming)
@@ -20931,7 +21130,8 @@ def build_quota_detail():
     payload, cache = _quota_detail_inputs()
     now = int(datetime.now().timestamp())
     devices, peer_anchors = _quota_device_ledgers()
-    charted, missing, anchors = _quota_cycle_specs(payload, devices, peer_anchors, now)
+    corrections = {}
+    charted, missing, anchors = _quota_cycle_specs(payload, devices, peer_anchors, now, corrections)
 
     planned = []
     for tool in charted:
@@ -20951,6 +21151,9 @@ def build_quota_detail():
                             else None)
         tokens, per_device, approx, cost = _quota_window_tokens(
             devices, tool, keys[tool], start, end, events[tool])
+        if current:
+            reading = _quota_current_reading(payload, devices, tool, end, window, now, corrections)
+            used = reading[0] if reading else None
         cycles.append({
             "tool": tool,
             "window": window,
@@ -20962,6 +21165,8 @@ def build_quota_detail():
             "devices": per_device,
             "approx": approx,
             "current": current,
+            "projection_available": current and used is not None,
+            "matched_reset": reading[1] if current and reading else None,
         })
 
     merged = {}

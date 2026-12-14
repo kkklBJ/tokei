@@ -72,6 +72,14 @@ private func check(_ condition: @autoclosure () -> Bool, _ message: String) thro
         try check(queued.payload?.identity == "c" && jobs.count == 1, "ordinary pending refresh cannot starve the first valid result")
         let second = jobs.removeFirst(); second()
         try check(queued.payload?.identity == "c", "coalesced refresh eventually publishes current result")
+        queued.load(.hour, force: true)
+        queued.load(.today, force: true)
+        queued.discardPendingRefresh()
+        jobs.removeFirst()()
+        try check(jobs.isEmpty && queued.payload != nil, "closing the panel drops the queued refresh only")
+        queued.load(.today, force: true)
+        try check(jobs.count == 1, "reopening can refresh again")
+        jobs.removeFirst()()
         var probeIdentity = "probe", resultIdentity = "published-later"
         let advancing = CodexOutputRateRepository(run: { args in
             if args[0] == "--codex-output-rate-identity" { return Data(probeIdentity.utf8) }
@@ -96,6 +104,29 @@ private func check(_ condition: @autoclosure () -> Bool, _ message: String) thro
         future.load(.hour); futureNow.addTimeInterval(61); future.load(.hour)
         try check(futureAnalyses == 2 && future.payloads["1h"]?.totalOutput() == 500,
                   "clock crossing a known future event invalidates unchanged source coverage")
+        let latestAt = now.timeIntervalSince1970
+        func sample(_ offset: Double, _ duration: Int = 1000) -> CodexSpeedSample {
+            .init(id: String(offset), timestamp: latestAt + offset, model: "a", timing: .generation,
+                  tokens: 60, milliseconds: duration)
+        }
+        var generation = CodexOutputRatePayload(metric: "request_output_v1",
+            start: 0, end: Int(latestAt + 60), ready: true, partial: false, points: [], samples: [sample(0)],
+            generation_samples: [sample(-10), sample(-1, 0), sample(30), sample(-90)])
+        try check(generation.latestGeneration(now: now)?.timestamp == latestAt - 10,
+                  "latest valid generation excludes future, invalid and request samples")
+        generation.generation_samples = [sample(-20), sample(-60, 3000), sample(-3700), sample(-1, 0), sample(30)]
+        let recent = generation.hourlyGeneration(now: now)["a"]
+        try check(recent?.tokens == 120 && recent?.ms == 4000 && recent?.count == 2, "recent speed uses totals and excludes stale samples")
+        generation.generation_samples = [sample(-86400)]
+        try check(generation.latestGeneration(now: now) == nil, "yesterday is not a live sample")
+        let preview = CodexOutputRateRepository(run: run, clock: { now }, work: { jobs.append($0) }, finish: { $0() })
+        preview.loadPreview(); preview.loadPreview()
+        try check(jobs.count == 1, "preview coalesces")
+        jobs.removeFirst()()
+        now.addTimeInterval(10); preview.loadPreview()
+        try check(jobs.isEmpty, "no queued or immediate preview retry")
+        now.addTimeInterval(20); preview.loadPreview()
+        try check(jobs.count == 1, "visible preview checks fresh usage again")
         print("output repository checks passed")
     }
 }

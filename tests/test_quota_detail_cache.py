@@ -117,7 +117,7 @@ class QuotaDetailCacheTests(unittest.TestCase):
             self.assertEqual({c['tool'] for c in result['cycles']}, {'claude', 'codex'})
             inputs.assert_called_once_with()
 
-    def test_view_load_waits_for_the_main_refresh(self):
+    def test_only_cycle_tab_requests_quota_details_on_appearance_and_tab_switch(self):
         root = Path(__file__).resolve().parents[1] / 'Tokei' / 'Sources' / 'Tokei'
         main = (root / 'main.swift').read_text()
         panel = (root / 'PanelView.swift').read_text()
@@ -127,7 +127,10 @@ class QuotaDetailCacheTests(unittest.TestCase):
         self.assertIn('func loadQuotaDetail()', main)
         self.assertIn('QuotaDetailRepository.shared.load(force: true)', main)
         self.assertIn('onLoad: store.loadQuotaDetail', panel)
-        self.assertIn('.onAppear(perform: onLoad)', history)
+        self.assertIn('cyclesOnly: insight == .cycles', panel)
+        self.assertIn('.onAppear { if cyclesOnly { onLoad() } }', history)
+        self.assertIn('.onChange(of: cyclesOnly) { if $0 { onLoad() } }', history)
+        self.assertNotIn('.onAppear(perform: onLoad)', history)
         self.assertNotIn('.onAppear { detail.load() }', history)
         self.assertIn('private var forcedReloadPending = false', repository)
         self.assertIn('forcedReloadPending = forcedReloadPending || force', repository)

@@ -20,6 +20,14 @@ final class Store: ObservableObject {
     // popover 的视图树启动时建好后就不再释放,面板关上也还活着。
     // 动画类视图得靠这个标志判断自己是不是真的能被看见。
     @Published var popoverVisible = false
+
+    // 关掉 popover 不会销毁图表订阅。菜单栏仍照常采集，仅可见页面跟进分析。
+    // 每次打开都会触发一次主刷新，完成后这里会把新数据交给保留的页面。
+    lazy var visibleUsageUpdates = $usage.dropFirst().filter { [weak self] _ in
+        guard let self else { return false }
+        return self.popoverVisible && !self.isOffline
+    }
+
     /// 正在跑刷新。空态卡片靠它区分「这个区间真没用量」和「还没刷出来」——
     /// 两者长得一模一样，但一个是结论，一个只是还没轮到。
     @Published var isRefreshing = false
@@ -414,6 +422,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             guard let self = self, self.popover.isShown else { return }
             if let popoverWindow = self.popover.contentViewController?.view.window,
                popoverWindow == event.window { return }
+            // Recent macOS hosts status items in a system process, so a click on our own
+            // icon also arrives here. Closing on that mouse-down makes the mouse-up in
+            // handleStatusItemClick see a closed panel and reopen it, so the icon could
+            // never hide the panel. Leave clicks on the icon to handleStatusItemClick.
+            let point = event.window?.convertPoint(toScreen: event.locationInWindow)
+                ?? event.locationInWindow
+            if let button = self.statusItem?.button,
+               PopoverAnchor.statusItem(button, contains: point) { return }
             self.popover.close()
         }
 
@@ -718,12 +734,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         return best
     }
 
+    func applicationWillTerminate(_ notification: Notification) { store.quotaHistory.flushPendingWrites() }
+
     func popoverDidShow(_ notification: Notification) {
         store.popoverVisible = true
     }
 
     func popoverDidClose(_ notification: Notification) {
         store.popoverVisible = false
+        store.codexOutputRate.discardPendingRefresh()
+        DashboardRepository.shared.discardPendingRefreshes()
         stopFollowingAnchorWindow()
         popoverAnchor.close()
     }

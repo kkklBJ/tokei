@@ -270,5 +270,36 @@ class WorkBuddyScanTests(unittest.TestCase):
         )
 
 
+    def test_generation_speed_uses_stream_duration_minus_ttft(self):
+        timestamp = 1_704_672_000_000
+        first = workbuddy_item("first", timestamp + 12_000, 100, 600)
+        first["providerData"]["messageId"] = "abc"
+        fallback = workbuddy_item("fallback", timestamp + 33_000, 100, 300)
+        records = [
+            {"role": "user", "timestamp": timestamp},
+            first,
+            {"type": "function_call_result", "timestamp": timestamp + 20_000},
+            fallback,
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "projects"
+            root.mkdir()
+            (root / "session-1.jsonl").write_text(
+                "\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8")
+            log_root = root.parent / "logs"
+            log_root.mkdir()
+            (log_root / "stream.log").write_text(
+                "First meaningful token received: requestId=abc, ttft=2000ms\n"
+                "Stream completed: requestId=abc, elapsed=12000ms\n", encoding="utf-8")
+            with mock.patch.object(USAGE, "ledger_touch"), \
+                 mock.patch.object(USAGE, "ledger_reconcile", side_effect=lambda _tool, days, sources: days):
+                result = USAGE._scan_workbuddy_root(
+                    USAGE.range_bounds(), {"v": USAGE._SCAN_CACHE_VERSION}, str(root), "workbuddy")
+        stats = USAGE._perf_summary(result["ranges"]["all"]["perf"])
+        self.assertEqual(stats["generation"], {"o": 600, "g": 10.0, "n": 1})
+        self.assertEqual((stats["n"], stats["en"], stats["tn"]), (2, 1, 1))
+        self.assertEqual(result["ranges"]["all"]["out"], 900)
+
+
 if __name__ == "__main__":
     unittest.main()

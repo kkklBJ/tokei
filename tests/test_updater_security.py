@@ -91,7 +91,7 @@ class UpdaterSecurityTests(unittest.TestCase):
         section = panel[start:end]
 
         self.assertIn('settingsSection("arrow.triangle.2.circlepath", L("版本与更新"))', section)
-        self.assertIn('Text(L("当前版本 %@", Updater.releaseTag))', section)
+        self.assertIn('Text(L("当前版本 %@", Self.displayVersion))', section)
         self.assertIn('case .idle:', section)
         self.assertIn('title: L("检查更新")', section)
         self.assertIn('updater.checkForUpdate(userInitiated: true)', section)
@@ -111,12 +111,15 @@ class UpdaterSecurityTests(unittest.TestCase):
         self.assertIn('Text(message)', section)
 
         # 本地验证版也能手动检查：设置页不再用「本地验证版」字样顶掉检查按钮。
-        self.assertNotIn("if Updater.isLocalBuild {", section)
+        self.assertIn('Text(L("本地修订 %@", Self.buildVersion))', section)
+        self.assertIn('L("含 %@ 精选修复", "v1.0.60")', panel)
+        controls = section[section.index("Spacer()"):]
+        self.assertNotIn("if Updater.isLocalBuild {", controls)
 
         # 版本号旁边直接是带文字的「检查更新」，检查、升级、下载进度都在这个按钮上。
         header_start = panel.index("var settingsHeader: some View")
         header = panel[header_start:panel.index("func settingsSection<C: View>", header_start)]
-        version = header.index('Text("\\(Updater.releaseTag) · \\(Self.buildVersion)")')
+        version = header.index('Text("\\(Self.displayVersion) · \\(Self.buildVersion)")')
         self.assertLess(version, header.index("headerUpdateControl", version))
         control_start = panel.index("private var headerUpdateControl: some View")
         control = panel[control_start:panel.index("private func headerUpdateButton", control_start)]

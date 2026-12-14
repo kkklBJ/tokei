@@ -29,3 +29,7 @@ class MigrationAdapterTests(unittest.TestCase):
     def test_output_repository_cache_lifecycle(self):
         self.compile_check('OutputRateRepositoryCheck.swift', ['CodexOutputRate.swift','CodexOutputRateRepository.swift','L10n.swift'],
                            'output repository checks passed')
+
+    def test_quota_navigation_and_rolling_archive(self):
+        self.compile_check('QuotaNavigationCheck.swift', ['QuotaHistoryStore.swift', 'QuotaHistoryProjection.swift', 'L10n.swift'],
+                           'quota navigation checks passed')

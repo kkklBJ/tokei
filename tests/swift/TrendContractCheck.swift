@@ -56,10 +56,25 @@ private func check(_ condition: @autoclosure () -> Bool, _ message: String) thro
         try check(cross[0].unassignedDrop == 10 && cross[1].unassignedDrop == 0, "unassigned amount is disclosed once")
         let gap = rows([point(600, 80), point(660, 70)])[0]
         try check(gap.consumed == 10 && !gap.isComplete, "same day gap keeps approximate drop")
-        let stale = rows([point(600, 90), point(605, 80), point(610, 70, read: 540), point(615, 60), point(620, 55)])[0]
-        try check(stale.consumed == 15 && !stale.isComplete, "stale endpoints break comparison while keeping trusted segments")
+        // Codex carries its cycle low across gaps. Claude counts contiguous pairs.
+        // Exercise both policies with identical inputs, including cached conflicts.
+        func checkGap(_ samples: [QuotaHistoryPoint], codex: Double, claude: Double,
+                      _ label: String) throws {
+            let c = rows(samples)[0]
+            let mirrored = samples.map {
+                QuotaHistoryPoint(timestamp: $0.timestamp, claudeWeekRemaining: $0.codexWeekRemaining,
+                                  claudeWeekResetAt: $0.codexWeekResetAt, claudeReadingAt: $0.codexReadingAt)
+            }
+            let a = QuotaHistoryProjection.dailyConsumption(from: mirrored, tool: .claude,
+                                                            calendar: cal, now: now)[0]
+            try check(c.consumed == codex && !c.isComplete && c.refills == 0, "Codex: " + label)
+            try check(a.consumed == claude && !a.isComplete && a.refills == 0, "Claude: " + label)
+        }
+        try checkGap([point(600, 90), point(605, 80), point(610, 70, read: 540),
+                      point(615, 60), point(620, 55)], codex: 35, claude: 15, "stale endpoint")
         let unknown = QuotaHistoryPoint(timestamp: base + 610 * 60, codexWeekRemaining: 70, codexReadingAt: base + 610 * 60)
-        try check(rows([point(600, 90), point(605, 80), unknown, point(615, 60), point(620, 55)])[0].consumed == 15, "unknown cycle breaks comparison")
+        try checkGap([point(600, 90), point(605, 80), unknown, point(615, 60), point(620, 55)],
+                     codex: 35, claude: 15, "unknown cycle")
         let legacy = [QuotaHistoryPoint(timestamp: base + 600 * 60, codexWeekRemaining: 80),
                       QuotaHistoryPoint(timestamp: base + 605 * 60, codexWeekRemaining: 70)]
         let old = rows(legacy)[0]
@@ -71,10 +86,10 @@ private func check(_ condition: @autoclosure () -> Bool, _ message: String) thro
         try check(single.observations == 1 && single.segments == 0 && !single.isComplete, "one point awaits a valid segment")
         let zero = rows([point(600, 80), point(605, 80)])[0]
         try check(zero.consumed == 0 && zero.segments == 1, "verified flat segment can show observed zero")
-        let rise = rows([point(600, 80), point(605, 70), point(610, 90), point(615, 85)])[0]
-        try check(rise.consumed == 15 && rise.refills == 0, "same-cycle rise never nets consumption or proves official reset")
-        let conflicting = rows([point(600, 90), point(605, 80), point(606, 70, read: 605), point(610, 60), point(615, 55)])[0]
-        try check(conflicting.consumed == 5, "conflicting observation cannot be either differential endpoint")
+        try checkGap([point(600, 80), point(605, 70), point(610, 90), point(615, 85)],
+                     codex: 10, claude: 15, "same-cycle rise")
+        try checkGap([point(600, 90), point(605, 80), point(606, 70, read: 605),
+                      point(610, 60), point(615, 55)], codex: 35, claude: 5, "conflicting readings")
         for count in [7, 30, 365] {
             let series = DailyTokenSeries.make(totals: ["2026-10-28": 100, "2026-10-29": 200, "2099-01-01": 999], days: count,
                                               now: Date(timeIntervalSince1970: Double(base + 3600)), calendar: cal)

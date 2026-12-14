@@ -37,6 +37,17 @@ final class CodexOutputRateRepository: ObservableObject {
             && (payload.next_event_at.map { Int(now.timeIntervalSince1970) < $0 } ?? true)
     }
 
+    // The home summary shares the detail cache, and never queues a second scan.
+    func loadPreview() {
+        guard !inFlight else { return }
+        if let attemptedAt, (0..<25).contains(clock().timeIntervalSince(attemptedAt)) { return }
+        load(.today, force: true)
+    }
+
+    func discardPendingRefresh() {
+        pending = nil
+    }
+
     func load(_ span: CodexOutputSpan, force: Bool = false) {
         let now = clock()
         if inFlight {

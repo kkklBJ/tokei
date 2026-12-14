@@ -61,6 +61,7 @@ struct QuotaHistoryChartCheck {
             throw NSError(domain: "Old 5% quota curve appeared in a 1h selection containing only 74%: \(stalePixels) stale pixels",
                           code: 1)
         }
+        InputCheck.run()
         print("quota chart range switch checks passed")
     }
 

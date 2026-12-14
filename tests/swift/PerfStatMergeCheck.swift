@@ -11,27 +11,35 @@ private func expect(_ condition: @autoclosure () -> Bool, _ message: String) thr
 @main
 struct PerfStatMergeCheck {
     static func main() throws {
-        let pure = PerfModelStat(tps: 100, ttft: 1, n: 1, en: 0, kn: 1)
+        try expect(!CodexRange().hasUsage, "empty range")
+        try expect(CodexRange(cached: 42).hasUsage, "ledger-only Reserve tokens")
+        let pure = PerfModelStat(tps: 100, ttft: 1, n: 1,
+                                 generation: .init(o: 100, g: 1, n: 1))
         let wait = PerfModelStat(tps: 50, ttft: 2, n: 1, en: 1, kn: 1)
+        var range = try JSONDecoder().decode(CodexRange.self, from: Data(
+            #"{"models":[{"model_id":"vendor/a","name":"A"},{"model_id":"vendor/b","name":"B"}]}"#.utf8))
+        range.perf = PerfStat(tps: 50, ttft: 1, n: 2, models: ["B": wait, "A": pure])
+        let overview = range.performanceRows(hourly: ["vendor/b": (100, 2000, 2), "vendor/a": (90, 1000, 1)])
+        try expect(overview.map(\.name) == ["B", "A"], "model activity ordering")
+        try expect(overview[0].hourly == 50 && overview[0].today == nil && overview[0].ttft == 2, "keep TTFT separate")
+        try expect(overview[1].hourly == 90 && overview[1].today == 100 && overview[1].ttft == 1, "match raw IDs to daily labels")
         let unknown = PerfModelStat(tps: 50, ttft: 2, n: 1)
-        try expect(pure.codexTimingBasis == .generation, "known generation timing")
-        try expect(wait.codexTimingBasis == .request, "known request timing includes wait")
-        try expect(unknown.codexTimingBasis == nil, "missing provenance is unknown")
-        try expect(pure.merged(with: wait).codexTimingBasis == nil, "mixed timing hides aggregate TPS")
-        try expect(pure.merged(with: unknown).codexTimingBasis == nil, "unknown peer cannot become generation timing")
-        try expect(pure.merged(with: pure).codexTimingBasis == .generation, "same basis survives merge")
+        try expect(pure.merged(with: wait).generation?.speed == 100, "waiting stays out of generation speed")
+        try expect(pure.merged(with: unknown).generation?.n == 1, "an old peer cannot add unproven generation samples")
+        try expect(wait.merged(with: unknown).generation == nil, "missing generation totals stay absent")
         // 本机 2 个 TTFT 样本落在第 40 桶，对方 1 个落在第 70 桶：合并后中位数仍在第 40 桶
         let local = try JSONDecoder().decode(PerfStat.self, from: Data("""
-        {"tps": 100.0, "ttft": 0.33, "n": 4, "o": 1000, "g": 10.0, "tn": 2, "th": {"40": 2},
+        {"tps": 100.0, "ttft": 0.33, "n": 4, "o": 1000, "g": 10.0, "tn": 2, "th": {"40": 2}, "generation": {"o": 300, "g": 2.0, "n": 1},
          "models": {"Opus 5.5": {"tps": 100.0, "ttft": 0.33, "n": 4, "o": 1000, "g": 10.0, "tn": 2, "th": {"40": 2}}}}
         """.utf8))
         let peer = try JSONDecoder().decode(PerfStat.self, from: Data("""
-        {"tps": 25.0, "ttft": 1.4, "n": 1, "o": 1000, "g": 40.0, "tn": 1, "th": {"70": 1}, "en": 1,
+        {"tps": 25.0, "ttft": 1.4, "n": 1, "o": 1000, "g": 40.0, "tn": 1, "th": {"70": 1}, "en": 1, "generation": {"o": 400, "g": 5.0, "n": 1},
          "models": {"GPT-6.1 Sol": {"tps": 25.0, "ttft": 1.4, "n": 1, "o": 1000, "g": 40.0, "tn": 1, "th": {"70": 1}, "en": 1}}}
         """.utf8))
         guard let merged = PerfStat.merged(local, peer) else {
             throw TestFailure.assertion("两台设备都有数据，合并结果不该为空")
         }
+        try expect(merged.generation == GenerationPerf(o: 700, g: 7, n: 2), "merge generation tokens and durations independently")
         try expect(merged.tps == 40.0, "速度按 2000 token / 50 秒重算，不是两个平均值再平均")
         try expect(merged.th == ["40": 2, "70": 1], "直方图逐桶相加")
         let low = 0.05 * pow(1.05, 39.0), high = 0.05 * pow(1.05, 40.0)

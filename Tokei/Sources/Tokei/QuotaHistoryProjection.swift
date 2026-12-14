@@ -23,6 +23,7 @@ struct QuotaChartDatum: Identifiable {
     var window: String
     var activity: [QuotaModelActivity]
 
+    var segment = 0
     var id: String { "\(Int(timestamp.timeIntervalSince1970)):\(window)" }
 }
 
@@ -60,6 +61,7 @@ struct QuotaHoverSample: Identifiable {
     var rows: [QuotaHoverRow]
     var activity: [QuotaModelActivity]
 
+    var fromCodexLog = false
     var id: Int { Int(timestamp.timeIntervalSince1970) / 60 }
 }
 
@@ -67,7 +69,7 @@ struct QuotaHoverSample: Identifiable {
 struct QuotaDailyConsumption: Identifiable {
     var dayStart: Date
     var window: String
-    /// 当天所有下降量之和。回满、滚动窗口里旧用量过期造成的上升都不抵扣。
+    /// 当天可归属的下降量。Codex 同一周期内只累计低于已观测最低值的部分。
     var consumed: Double
     /// 有额度回升或跨已知到期点支持的周期切换次数。
     var refills: Int
@@ -95,6 +97,9 @@ enum QuotaConsumptionRate {
 struct QuotaHistoryProjection {
     var points: [QuotaHistoryPoint]
     var windowNames: [String]
+    // Connect real endpoints for orientation only. Gaps never create samples.
+    static let gapSeconds = 10 * 60
+    var gaps: [(from: QuotaChartDatum, to: QuotaChartDatum)] = []
     var lineData: [QuotaChartDatum]
     var markerData: [QuotaChartDatum]
     var latestValues: [String: Double]
@@ -122,6 +127,7 @@ struct QuotaHistoryProjection {
         var hoverSamples: [QuotaHoverSample] = []
         hoverSamples.reserveCapacity(points.count)
 
+        var segments: [String: Int] = [:]
         for point in points {
             let pointActivity = Self.activity(for: point, tool: tool)
             if !pointActivity.isEmpty {
@@ -136,12 +142,18 @@ struct QuotaHistoryProjection {
                     continue
                 }
                 let windowActivity = Self.activity(for: point, window: window, tool: tool)
+                if let prior = previousByWindow[window], point.timestamp - prior.point.timestamp > Self.gapSeconds {
+                    segments[window, default: 0] += 1
+                }
                 let datum = QuotaChartDatum(
                     timestamp: date,
                     remaining: remaining,
                     window: window,
-                    activity: windowActivity
+                    activity: windowActivity, segment: segments[window] ?? 0
                 )
+                if let prior = latestByWindow[window], prior.segment != datum.segment {
+                    gaps.append((prior, datum))
+                }
                 seriesByWindow[window, default: []].append(datum)
                 latestValues[window] = remaining
                 latestByWindow[window] = datum
@@ -168,7 +180,7 @@ struct QuotaHistoryProjection {
                 hoverSamples.append(.init(
                     timestamp: date,
                     rows: hoverRows,
-                    activity: pointActivity
+                    activity: pointActivity, fromCodexLog: tool == .codex && point.fromCodexLog == true
                 ))
             }
         }
@@ -385,19 +397,25 @@ struct QuotaHistoryProjection {
         })
         var days: [Date: Day] = [:]
         var previous: Reading?, legacy: (at: Int, value: Double)?
+        var codexCycleLow: Double?
         var seen: Set<Int> = []
+        func breakContinuity() {
+            // Keep the last valid Codex reading across missing samples so a
+            // rebound after a gap cannot reintroduce already counted usage.
+            if tool != .codex { previous = nil }
+        }
         for p in sorted {
             if p.timestamp > Int(now.timeIntervalSince1970) + 60 { continue }
             let (value, at, reset) = fields(p)
             if at == nil && reset == nil && knownMinutes.contains(p.timestamp / 60) { continue }
             guard let value else {
                 if let previous { days[start(previous.at)]?.uncertain = true }
-                previous = nil; legacy = nil; continue
+                breakContinuity(); legacy = nil; continue
             }
             let dayKey = start(at ?? p.timestamp)
             var day = days[dayKey] ?? Day()
             guard value.isFinite, (0...100).contains(value) else {
-                day.uncertain = true; days[dayKey] = day; previous = nil; legacy = nil; continue
+                day.uncertain = true; days[dayKey] = day; breakContinuity(); legacy = nil; continue
             }
             guard let at, let reset else {
                 day.uncertain = true
@@ -407,20 +425,21 @@ struct QuotaHistoryProjection {
                     }
                     legacy = (p.timestamp, value)
                 } else { legacy = nil }
-                days[dayKey] = day; previous = nil; continue
+                days[dayKey] = day; breakContinuity(); continue
             }
             legacy = nil
             guard !conflicts.contains(at) else {
-                day.uncertain = true; days[dayKey] = day; previous = nil; continue
+                day.uncertain = true; days[dayKey] = day; breakContinuity(); continue
             }
             if seen.contains(at) { continue } // a cached response is one observation
             guard at > 0, at <= p.timestamp + 60, p.timestamp - at <= 6 * 60,
                   reset > at, previous.map({ at > $0.at }) ?? true else {
-                day.uncertain = true; days[dayKey] = day; previous = nil; continue
+                day.uncertain = true; days[dayKey] = day; breakContinuity(); continue
             }
             seen.insert(at)
             day.observations += 1; day.first = min(day.first, at); day.last = max(day.last, at)
             var cycleReset = reset
+            var cycleLow = value
             if let prior = previous {
                 let priorDay = start(prior.at)
                 if !sameWeeklyCycle(previousReset: prior.reset, reset: reset,
@@ -432,19 +451,28 @@ struct QuotaHistoryProjection {
                         // A changed reset without boundary/recovery evidence is
                         // uncertain, not proof that the quota actually reset.
                         day.uncertain = true
+                        if tool == .codex {
+                            days[dayKey] = day
+                            continue
+                        }
                     }
-                } else if priorDay == dayKey {
-                    cycleReset = prior.reset
-                    day.segments += 1
-                    day.consumed += max(0, prior.value - value)
-                    if at - prior.at > 10 * 60 || value > prior.value { day.uncertain = true }
                 } else {
                     cycleReset = prior.reset
-                    day.unassigned += max(0, prior.value - value)
-                    day.uncertain = true
-                    days[priorDay]?.uncertain = true
+                    let baseline = codexCycleLow ?? prior.value
+                    cycleLow = min(baseline, value)
+                    let drop = baseline - cycleLow
+                    if priorDay == dayKey {
+                        day.segments += 1
+                        day.consumed += drop
+                        if at - prior.at > 10 * 60 || value > prior.value { day.uncertain = true }
+                    } else {
+                        day.unassigned += drop
+                        day.uncertain = true
+                        days[priorDay]?.uncertain = true
+                    }
                 }
             }
+            if tool == .codex { codexCycleLow = cycleLow }
             previous = Reading(at: at, value: value, reset: cycleReset)
             days[dayKey] = day
         }
@@ -494,7 +522,8 @@ struct QuotaHistoryProjection {
             let previous = series[index - 1]
             let current = series[index]
             let next = series[index + 1]
-            if current.remaining != previous.remaining ||
+            if current.segment != previous.segment || current.segment != next.segment ||
+                current.remaining != previous.remaining ||
                 current.remaining != next.remaining {
                 compacted.append(current)
             }
@@ -578,5 +607,29 @@ final class QuotaTrendCache {
             rate = QuotaHistoryProjection.sixHourConsumptionRate(points: points, tool: tool, now: now)
         }
         return (rows, rate)
+    }
+}
+
+/// A nil end follows the latest observation. A past window stays put during refreshes.
+struct QuotaViewport: Equatable {
+    static let maximum: TimeInterval = 30 * 86400
+    static let minimum: TimeInterval = 3600
+    var duration: TimeInterval = 86400
+    var end: Date?
+
+    func bounds(now: Date) -> ClosedRange<Date> {
+        let right = min(now, max(now.addingTimeInterval(duration - Self.maximum), end ?? now))
+        return right.addingTimeInterval(-duration)...right
+    }
+
+    func transformed(scale: Double = 1, anchor: Double = 0.5,
+                     shift: Double = 0, now: Date) -> Self {
+        guard scale.isFinite, scale > 0, anchor.isFinite, shift.isFinite else { return self }
+        let length = min(Self.maximum, max(Self.minimum, duration / scale))
+        let right = bounds(now: now).upperBound.addingTimeInterval(
+            (length - duration) * (1 - min(1, max(0, anchor))) + shift * duration)
+        let limit = now.addingTimeInterval(length - Self.maximum)
+        let next = min(now, max(limit, right))
+        return Self(duration: length, end: next >= now ? nil : next)
     }
 }

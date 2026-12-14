@@ -87,6 +87,29 @@ class TokenAccountingTests(unittest.TestCase):
         cold = self.scan({})
         self.assertEqual(warm, cold)
 
+    def test_unchanged_segment_mirrors_reuse_persisted_check_and_retry_after_replacement(self):
+        left = str(Path(U.CODEX_DIR) / 'rollout-left.jsonl')
+        right = str(Path(U.CODEX_DIR) / 'rollout-right.jsonl')
+        timestamp = f'{self.day}T08:00:00+08:00'
+        event = [timestamp, self.day, 100, 0, 20, 0, 100, 0, 20, 0, 0.0, 'gpt-5.5', 'r1']
+        files = {
+            path: {'session_id': 'shared', 'event_cache_size': U._codex_write_event_cache(path, [event])}
+            for path in (left, right)
+        }
+        cache = {}
+        self.assertEqual(U._codex_link_segment_mirrors(files, cache), set())
+        U._save_scan_cache(cache)
+        reopened, _ = U._read_scan_cache_file()
+        with mock.patch.object(U, '_iter_codex_cached_events', wraps=U._iter_codex_cached_events) as read:
+            self.assertEqual(U._codex_link_segment_mirrors(files, reopened), set())
+            read.assert_not_called()
+
+        replacement = event.copy()
+        replacement[12] = None
+        U._codex_write_event_cache(left, [replacement])
+        self.assertEqual(U._codex_link_segment_mirrors(files, reopened), {left})
+        self.assertEqual(list(U._iter_codex_cached_events(left))[0][12], 'r1')
+
     def test_segment_becoming_superset_rebuilds_warm_deduplication(self):
         self.write([self.response('r1', self.usage()),
                     self.response('r2', self.usage(50, 5, 0))])

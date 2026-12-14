@@ -1,0 +1,304 @@
+import SwiftUI
+
+enum InsightPage: CaseIterable, Identifiable {
+    case quota, speed, daily, cycles
+    var id: Self { self }
+    var label: String {
+        switch self {
+        case .quota: return L("额度轨迹")
+        case .speed: return L("生成速度")
+        case .daily: return L("每日 Token")
+        case .cycles: return L("额度周期")
+        }
+    }
+}
+
+struct CodexHeadline: View {
+    @ObservedObject var store: Store
+    let range: CodexRange
+    let loadPreview: Bool
+    var showName = false
+    let showSpeed: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 14) {
+                metric((showName ? "Codex · " : "") + L("今日总量"), Fmt.human(range.tokens), Theme.tPrimary,
+                       L("%@ 个会话", String(range.sessions)))
+                    .help(Fmt.grouped(range.tokens) + " tokens")
+                Divider().frame(height: 52)
+                metric(L("等值 API 金额"), String(format: "$%.2f", range.cost), Theme.tPrimary,
+                       L("缓存命中 %@", String(format: "%.1f%%", range.hit)))
+                    .help(L("按 API 价格估算"))
+                Divider().frame(height: 52)
+                Button(action: showSpeed) {
+                    metric(L("今日均速") + " · tok/s", speedText(range.perf?.generation?.speed), mint,
+                           L("%@ 个样本", String(range.perf?.generation?.n ?? 0)))
+                }.buttonStyle(.plain).frame(maxWidth: .infinity)
+                Divider().frame(height: 52)
+                metric(L("TTFT 中位数"), range.perf?.ttft.map(Fmt.seconds) ?? "—", Theme.codex,
+                       L("%@ 个样本", String(range.perf?.tn ?? 0)))
+            }
+            HStack(spacing: 12) {
+                item(L("输入"), range.in)
+                item(L("缓存读"), range.cached)
+                item(L("输出"), range.out)
+                item(L("其中推理"), range.reason)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(.black.opacity(0.13), in: RoundedRectangle(cornerRadius: 8))
+            if !showName {
+                ModelPerformanceTable(range: range, repository: store.codexOutputRate, showSpeed: showSpeed)
+            }
+        }
+        // Opening the panel starts a collection. Wait for its published snapshot
+        // rather than using the previous one and throttling the fresh result.
+        .onAppear { if !store.isRefreshing { refresh() } }
+        .onReceive(store.visibleUsageUpdates) { _ in refresh() }
+    }
+
+    private func refresh() {
+        guard loadPreview, store.popoverVisible, !store.isOffline else { return }
+        store.codexOutputRate.loadPreview()
+    }
+
+    private func metric(_ label: String, _ value: String, _ color: Color, _ note: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(.system(size: Theme.fontSize(11), weight: .medium)).foregroundStyle(Theme.tSecondary)
+            Text(value).font(.system(size: Theme.fontSize(23), weight: .bold, design: .rounded))
+                .monospacedDigit().foregroundStyle(color)
+            Text(note).font(.system(size: Theme.fontSize(10))).foregroundStyle(Theme.tTertiary)
+        }
+        .lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func item(_ label: String, _ value: Int) -> some View {
+        HStack(spacing: 6) {
+            Text(label).foregroundStyle(Theme.tTertiary)
+            Text(Fmt.human(value)).monospacedDigit().fontWeight(.semibold).foregroundStyle(Theme.tPrimary)
+        }
+        .font(.system(size: Theme.fontSize(11))).lineLimit(1).minimumScaleFactor(0.75)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .help(label + " · " + Fmt.grouped(value))
+    }
+}
+
+private let mint = Color(red: 0.36, green: 0.87, blue: 0.75)
+
+private func speedText(_ speed: Double?) -> String {
+    speed.map { String(format: "%.1f", $0) } ?? "—"
+}
+
+private struct ModelPerformanceTable: View {
+    let range: CodexRange
+    @ObservedObject var repository: CodexOutputRateRepository
+    let showSpeed: () -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        let rows = range.performanceRows(hourly: repository.payload?.hourlyGeneration() ?? [:])
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 7) {
+                Button(action: showSpeed) {
+                    HStack {
+                        Text(L("生成速度") + " · tok/s").fontWeight(.semibold)
+                        Spacer()
+                        Text(L("本机近 1 小时")).frame(width: 112, alignment: .trailing)
+                        Text(L("今日均速")).frame(width: 94, alignment: .trailing)
+                        Text(L("TTFT 中位数")).frame(width: 104, alignment: .trailing)
+                        Image(systemName: "chevron.right").frame(width: 12)
+                    }.foregroundStyle(Theme.tSecondary).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                ForEach(rows.prefix(expanded ? rows.count : 3), id: \.name) { row in
+                    HStack {
+                        Text(row.name).lineLimit(1).truncationMode(.middle).help(row.name)
+                        Spacer()
+                        Text(speedText(row.hourly)).foregroundStyle(mint)
+                            .frame(width: 112, alignment: .trailing)
+                            .help(L("%@ 个样本", String(row.count)))
+                        Text(speedText(row.today)).frame(width: 94, alignment: .trailing)
+                        Text(row.ttft.map(Fmt.seconds) ?? "—").foregroundStyle(Theme.codex)
+                            .frame(width: 104, alignment: .trailing)
+                        Color.clear.frame(width: 12, height: 1)
+                    }.monospacedDigit().fontWeight(.medium)
+                }
+                if rows.count > 3 {
+                    Button(expanded ? L("收起") : L("全部模型") + " (\(rows.count))") { expanded.toggle() }
+                        .buttonStyle(.plain).foregroundStyle(Theme.codex)
+                }
+                if !repository.failures.isEmpty || repository.payload?.generation_partial == true {
+                    Text(repository.failures.isEmpty ? L("近一小时仅统计有效样本，日志不完整") : L("近一小时更新失败，显示上次样本"))
+                        .foregroundStyle(Theme.tTertiary)
+                }
+            }.font(.system(size: Theme.fontSize(11))).lineLimit(1).minimumScaleFactor(0.8)
+        }
+    }
+}
+
+struct TodayTrends: View {
+    @ObservedObject var store: Store
+    @ObservedObject var history: QuotaHistoryStore
+    let codex: CodexStat
+    var open: (InsightPage) -> Void
+    @ObservedObject private var dashboard = DashboardRepository.shared
+    @State private var dayIndex: Int?
+    @State private var quotaIndex: Int?
+
+    private func refresh() {
+        guard store.popoverVisible, !store.isOffline else { return }
+        dashboard.load(.all)
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            trend(.quota, tint: Theme.codex) { quota }
+            trend(.daily, tint: Theme.claude) { daily }
+        }
+        // Opening the panel starts a collection. Wait for its published snapshot
+        // rather than using the previous one and throttling the fresh result.
+        .onAppear { if !store.isRefreshing { refresh() } }
+        .onReceive(store.visibleUsageUpdates) { _ in refresh() }
+    }
+
+    private func trend<V: View>(_ page: InsightPage, tint: Color, @ViewBuilder content: () -> V) -> some View {
+        Button { open(page) } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 5) {
+                    Image(systemName: page == .quota ? "chart.xyaxis.line" : "chart.bar.fill").foregroundStyle(tint)
+                    Text(page == .quota ? L("周额度剩余") : L("每日 Token"))
+                        .fontWeight(.semibold)
+                    Spacer()
+                    Text(page == .quota ? L("近 7 天") : L("全部工具 · 7 天"))
+                        .foregroundStyle(Theme.tTertiary).font(.system(size: Theme.fontSize(9.5)))
+                    Image(systemName: "chevron.right").foregroundStyle(Theme.tTertiary)
+                }
+                .font(.system(size: Theme.fontSize(11)))
+                content()
+            }
+            .lineLimit(1).minimumScaleFactor(0.75)
+            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .background(tint.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func readout(_ value: String, _ note: String, _ tint: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Text(value).font(.system(size: Theme.fontSize(17), weight: .bold, design: .rounded)).foregroundStyle(tint)
+            Text(note).font(.system(size: Theme.fontSize(10))).foregroundStyle(Theme.tSecondary)
+        }.monospacedDigit()
+    }
+
+    private var quota: some View {
+        let now = Int(Date().timeIntervalSince1970 / 60) * 60
+        let week = 7 * 86400
+        let data = history.points
+        let hovered = quotaIndex.flatMap { data.indices.contains($0) ? data[$0] : nil }
+        let last = data.last { $0.codexWeekRemaining != nil }
+        let value = hovered?.codexWeekRemaining ?? codex.pw.map { 100 - $0 } ?? last?.codexWeekRemaining
+        let stamp = hovered?.timestamp ?? codex.q_updated ?? last?.codexReadingAt
+        let old = codex.pw_stale == true || codex.pw == nil || (stamp ?? 0) < now - 360
+        let note = hovered != nil || old
+            ? (hovered == nil ? L("上次读数") + " " : "") + (stamp.map { Self.date($0) } ?? "—")
+            : (codex.rw.map { L("%@ 重置", Fmt.reset($0)) } ?? "")
+        return VStack(alignment: .leading, spacing: 5) {
+            readout(value.map { String(format: "%.0f%%", $0) } ?? "—", note, Theme.codex)
+            GeometryReader { geo in
+                let w = geo.size.width
+                let h = geo.size.height
+                Canvas { context, size in
+                    var curve = Path()
+                    var gaps = Path()
+                    var previous: Int?
+                    for point in data {
+                        guard let pct = point.codexWeekRemaining else { continue }
+                        let x = w * Double(point.timestamp - now + week) / Double(week)
+                        let y = 2 + (h - 4) * (1 - pct / 100)
+                        let next = CGPoint(x: x, y: y)
+                        if let previous, point.timestamp - previous <= QuotaHistoryProjection.gapSeconds {
+                            curve.addLine(to: next)
+                        } else {
+                            if let end = curve.currentPoint {
+                                gaps.move(to: end)
+                                gaps.addLine(to: next)
+                            }
+                            curve.move(to: next)
+                        }
+                        previous = point.timestamp
+                    }
+                    for y in [2.0, h / 2, h - 2] {
+                        var rule = Path()
+                        rule.move(to: CGPoint(x: 0, y: y)); rule.addLine(to: CGPoint(x: w, y: y))
+                        context.stroke(rule, with: .color(.white.opacity(0.10)), lineWidth: 0.6)
+                    }
+                    context.stroke(gaps, with: .color(Theme.codex.opacity(0.72)),
+                                   style: StrokeStyle(lineWidth: 1.2, lineCap: .round, dash: [3, 2]))
+                    context.stroke(curve, with: .color(Theme.codex), lineWidth: 1.7)
+                }
+                .overlay(alignment: .leading) {
+                    if let point = hovered, w > 1 {
+                        let x = w * Double(point.timestamp - now + week) / Double(week)
+                        Rectangle()
+                            .fill(Theme.codex.opacity(0.65))
+                            .frame(width: 1, height: h)
+                            .offset(x: min(w - 1, max(0, x - 0.5)))
+                            .allowsHitTesting(false)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    guard case let .active(pos) = phase, w > 0 else { quotaIndex = nil; return }
+                    let time = now - week + Int(pos.x / w * Double(week))
+                    let i = data.partitionPoint(for: time)
+                    quotaIndex = [i - 1, i].filter { data.indices.contains($0) && data[$0].codexWeekRemaining != nil && abs(data[$0].timestamp - time) <= 600 }
+                        .min { abs(data[$0].timestamp - time) < abs(data[$1].timestamp - time) }
+                }
+            }.frame(height: 52)
+            .onChange(of: store.popoverVisible) { if !$0 { quotaIndex = nil } }
+        }
+    }
+
+    private static func date(_ timestamp: Int) -> String {
+        Date(timeIntervalSince1970: Double(timestamp)).formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute())
+    }
+
+    private var daily: some View {
+        let payload = dashboard.payload(for: .all)
+        let days = store.dailyTokenDays(local: payload?.daily ?? [], count: 7)
+        let peak = max(days.map(\.tokens).max() ?? 0, 1)
+        let active = days[dayIndex ?? 6]
+        return VStack(alignment: .leading, spacing: 5) {
+            readout(payload == nil ? "—" : Fmt.human(active.tokens),
+                    dayIndex == nil ? L("今天") : active.key, Theme.claude)
+            HStack(alignment: .bottom, spacing: 6) {
+                ForEach(Array(days.enumerated()), id: \.offset) { i, day in
+                    VStack(spacing: 4) {
+                        Spacer(minLength: 0)
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(Theme.claude.opacity(dayIndex == i || (dayIndex == nil && i == 6) ? 1 : 0.46))
+                            .frame(height: day.tokens == 0 ? 1 : max(2, 34 * Double(day.tokens) / Double(peak)))
+                        Text(String(day.key.suffix(2))).font(.system(size: Theme.fontSize(9), design: .monospaced))
+                            .foregroundStyle(Theme.tSecondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onHover { inside in
+                        if inside { dayIndex = i } else if dayIndex == i { dayIndex = nil }
+                    }
+                }
+            }.frame(height: 52)
+        }
+    }
+}
+
+private extension Array where Element == QuotaHistoryPoint {
+    func partitionPoint(for timestamp: Int) -> Int {
+        var lo = 0, hi = count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if self[mid].timestamp < timestamp { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
+}

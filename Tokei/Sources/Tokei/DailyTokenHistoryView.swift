@@ -9,14 +9,7 @@ struct DailyTokenHistoryView: View {
     @State private var showDailyList = false
 
     private var points: [DailyTokenDay] {
-        var totals: [String: Int] = [:]
-        let local = repository.payload(for: .all)?.daily ?? []
-        let peers = store.syncEnabled && store.showAllDevices
-            ? store.peers.flatMap { $0.dashboard?.daily ?? [] } : []
-        for day in local + peers {
-            totals[day.date, default: 0] += day.tokens
-        }
-        return DailyTokenSeries.make(totals: totals, days: days)
+        store.dailyTokenDays(local: repository.payload(for: .all)?.daily ?? [], count: days)
     }
 
     var body: some View {
@@ -94,7 +87,7 @@ struct DailyTokenHistoryView: View {
                 .font(.system(size: Theme.fontSize(9))).foregroundStyle(Theme.tTertiary)
         }
         .onAppear { if !store.isOffline { repository.load(.all) } }
-        .onReceive(store.$usage.dropFirst()) { _ in if !store.isOffline { repository.load(.all, force: true) } }
+        .onReceive(store.visibleUsageUpdates) { _ in repository.load(.all, force: true) }
         .onChange(of: days) { _ in hover = nil }
     }
 
@@ -140,4 +133,17 @@ struct DailyTokenHistoryView: View {
             }
         }
     }
+}
+
+extension Store {
+    func dailyTokenDays(local: [DailyCost], count: Int) -> [DailyTokenDay] {
+        var totals: [String: Int] = [:]
+        let remote = syncEnabled && showAllDevices
+            ? peers.flatMap { $0.dashboard?.daily ?? [] } : []
+        for day in local + remote {
+            totals[day.date, default: 0] += day.tokens
+        }
+        return DailyTokenSeries.make(totals: totals, days: count)
+    }
+
 }

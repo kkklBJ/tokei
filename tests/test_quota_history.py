@@ -47,6 +47,7 @@ class QuotaHistoryTests(unittest.TestCase):
         )[0]
         chart = view.split("private struct QuotaHistoryChart:", 1)[1]
         check = (ROOT / "tests/swift/QuotaHistoryChartCheck.swift").read_text()
+        check += "\n" + (ROOT / "tests/swift/QuotaInputCheck.swift").read_text()
         design = (sources / "Design.swift").read_text().split("struct EqualHeightGrid:", 1)[0]
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
@@ -70,6 +71,7 @@ class QuotaHistoryTests(unittest.TestCase):
             result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("quota chart range switch checks passed", result.stdout)
+            self.assertIn("popover input checks passed", result.stdout)
 
 
     def test_tool_preference_and_sample_count_use_selected_tool(self):

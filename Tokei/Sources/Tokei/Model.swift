@@ -45,19 +45,23 @@ final class PerfStat: Codable, Equatable {
     let models: [String: PerfModelStat]?
     let en: Int?
     let kn: Int?
+    let generation: GenerationPerf?
 
     init(tps: Double, ttft: Double?, n: Int, o: Int? = nil, g: Double? = nil, tn: Int? = nil,
-         th: [String: Int]? = nil, models: [String: PerfModelStat]? = nil, en: Int? = nil, kn: Int? = nil) {
+         th: [String: Int]? = nil, models: [String: PerfModelStat]? = nil,
+         en: Int? = nil, kn: Int? = nil, generation: GenerationPerf? = nil) {
         self.tps = tps; self.ttft = ttft; self.n = n
         self.o = o; self.g = g; self.tn = tn; self.th = th; self.models = models
-        self.en = en; self.kn = kn
+        self.en = en; self.kn = kn; self.generation = generation
     }
 
     static func == (lhs: PerfStat, rhs: PerfStat) -> Bool {
         lhs.overall == rhs.overall && lhs.models == rhs.models
     }
 
-    var overall: PerfModelStat { .init(tps: tps, ttft: ttft, n: n, o: o, g: g, tn: tn, th: th, en: en, kn: kn) }
+    var overall: PerfModelStat {
+        .init(tps: tps, ttft: ttft, n: n, o: o, g: g, tn: tn, th: th, en: en, kn: kn, generation: generation)
+    }
 
     /// 按模型行的显示名找这一行的速度。两边名字出自同一套归并规则，但同一模型的大小写、
     /// 标点写法可能不完全一样（GLM-5.3 / glm 5.3），对不上时只比字母和数字。
@@ -82,7 +86,21 @@ final class PerfStat: Codable, Equatable {
             models[name] = models[name].map { $0.merged(with: stat) } ?? stat
         }
         return PerfStat(tps: total.tps, ttft: total.ttft, n: total.n, o: total.o, g: total.g,
-                        tn: total.tn, th: total.th, models: models.isEmpty ? nil : models, en: total.en, kn: total.kn)
+                        tn: total.tn, th: total.th, models: models.isEmpty ? nil : models,
+                        en: total.en, kn: total.kn, generation: total.generation)
+    }
+}
+
+/// Totals for samples with a confirmed generation window, separate from request time.
+struct GenerationPerf: Codable, Equatable {
+    var o: Int
+    var g: Double
+    var n: Int
+
+    var speed: Double? { o > 0 && g.isFinite && g > 0 && n > 0 ? Double(o) / g : nil }
+
+    func merged(with other: Self) -> Self {
+        Self(o: o + other.o, g: g + other.g, n: n + other.n)
     }
 }
 
@@ -97,17 +115,18 @@ struct PerfModelStat: Codable, Equatable {
     var en: Int? = nil
     var kn: Int? = nil
 
-    enum CodexTimingBasis { case generation, request }
-    var codexTimingBasis: CodexTimingBasis? {
-        guard n > 0, kn == n, let en, en >= 0, en <= n else { return nil }
-        return en == 0 ? .generation : en == n ? .request : nil
-    }
+    var generation: GenerationPerf? = nil
 
     func merged(with other: PerfModelStat) -> PerfModelStat {
         let n = n + other.n
         var result = PerfModelStat(tps: 0, ttft: nil, n: n)
         if en != nil || other.en != nil { result.en = (en ?? 0) + (other.en ?? 0) }
         if kn != nil || other.kn != nil { result.kn = (kn ?? 0) + (other.kn ?? 0) }
+        if let generation, let otherGeneration = other.generation {
+            result.generation = generation.merged(with: otherGeneration)
+        } else {
+            result.generation = generation ?? other.generation
+        }
         if let o, let g, let otherO = other.o, let otherG = other.g, g + otherG > 0 {
             result.o = o + otherO
             result.g = g + otherG
@@ -223,6 +242,8 @@ struct CodexRange: Codable {
     var perf: PerfStat? = nil
 
     var tokens: Int { `in` + cached + out }
+    // Session metadata can disappear while the ledger still holds usage.
+    var hasUsage: Bool { sessions > 0 || `in` > 0 || cached > 0 || out > 0 || reason > 0 }
 
     init(hit: Double = 0, `in` input: Int = 0, cached: Int = 0, out: Int = 0,
          reason: Int = 0, cost: Double = 0, sessions: Int = 0, models: [TokenModelStat] = []) {
@@ -247,6 +268,35 @@ struct CodexRange: Codable {
         sessions = try c.decodeIfPresent(Int.self, forKey: .sessions) ?? 0
         models = try c.decodeIfPresent([TokenModelStat].self, forKey: .models) ?? []
         perf = try? c.decodeIfPresent(PerfStat.self, forKey: .perf)
+    }
+}
+
+struct CodexPerformanceRow {
+    let name: String
+    let hourly: Double?
+    let count: Int
+    let today: Double?
+    let ttft: Double?
+}
+
+extension CodexRange {
+    func performanceRows(hourly: [String: (tokens: Int, ms: Int, count: Int)]) -> [CodexPerformanceRow] {
+        let names = Dictionary(grouping: models, by: \.name)
+        let labels = Set(names.keys).union(perf?.models?.keys.map { $0 } ?? [])
+        return labels.sorted().map { name in
+            let ids = Set((names[name] ?? []).map { $0.modelId ?? name }).union([name])
+            var tokens = 0, milliseconds = 0, count = 0
+            for id in ids {
+                guard let sample = hourly[id] else { continue }
+                tokens += sample.tokens
+                milliseconds += sample.ms
+                count += sample.count
+            }
+            let stat = perf?.models?[name]
+            return CodexPerformanceRow(name: name,
+                hourly: milliseconds > 0 ? 1000 * Double(tokens) / Double(milliseconds) : nil,
+                count: count, today: stat?.generation?.speed, ttft: stat?.ttft)
+        }.sorted { $0.count > $1.count }
     }
 }
 
@@ -289,6 +339,10 @@ struct CodexStat: Codable {
     var pw_stale: Bool?
     var plan: String?
     var reset_cards: CodexResetCards?
+
+    var hasQuotaData: Bool {
+        p5 != nil || pw != nil || reserveQuota != nil || (reset_cards?.count ?? 0) > 0
+    }
 
     enum CodingKeys: String, CodingKey {
         case ranges

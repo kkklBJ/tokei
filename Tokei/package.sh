@@ -9,7 +9,7 @@ if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     exit 1
 fi
 
-# 只记录本次打包日期，不把它混入正式版本号或 CFBundleVersion。
+# 本地版把修订时间单独写入 Info.plist，更新检查保留上游基线。
 # 允许测试和可复现打包显式指定日期。
 BUILD_DATE="${TOKEI_BUILD_DATE:-$(date '+%Y.%m.%d')}"
 if [[ ! "$BUILD_DATE" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}$ ]]; then
@@ -44,6 +44,12 @@ if [[ -z "${SDKROOT:-}" ]]; then
         export SDKROOT="$COMPATIBLE_SDK"
         echo "Command Line Tools 缺少 SwiftUIMacros，使用兼容 SDK: $SDKROOT"
     fi
+fi
+
+BUILD_NUMBER="$VERSION"
+if [[ "$LOCAL_BUILD" == true ]]; then
+    BUILD_NUMBER="$BUILD_DATE"
+    BUILD_DATE="$BUILD_DATE $(date '+%H:%M')"
 fi
 
 # 通用二进制：Apple 芯片和 Intel 各编一份再用 lipo 合成（issue #13）。
@@ -103,7 +109,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleName</key><string>Tokei</string>
     <key>CFBundleDisplayName</key><string>Tokei</string>
     <key>CFBundleIdentifier</key><string>com.tokei.app</string>
-    <key>CFBundleVersion</key><string>${VERSION}</string>
+    <key>CFBundleVersion</key><string>${BUILD_NUMBER}</string>
     <key>CFBundleShortVersionString</key><string>${VERSION}</string>
     <key>TokeiBuildDate</key><string>${BUILD_DATE}</string>
     <key>TokeiLocalBuild</key><${LOCAL_BUILD}/>

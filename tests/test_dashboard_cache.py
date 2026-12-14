@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import date, datetime
@@ -24,6 +26,49 @@ class DashboardCacheTests(unittest.TestCase):
             "DashboardRepository.shared.load(.all, force: true)",
             source,
         )
+
+    def test_retained_chart_views_only_subscribe_to_visible_updates(self):
+        sources = Path(__file__).resolve().parents[1] / "Tokei/Sources/Tokei"
+        for name in ("CodexOutputRateView", "DailyTokenHistoryView", "DashboardView"):
+            view = (sources / (name + ".swift")).read_text()
+            with self.subTest(view=name):
+                self.assertNotIn(".onReceive(store.$usage", view)
+                self.assertIn(".onReceive(store.visibleUsageUpdates)", view)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires Swift Combine")
+    def test_retained_subscription_across_close_and_reopen(self):
+        main = Path(__file__).resolve().parents[1] / "Tokei/Sources/Tokei/main.swift"
+        # Exercise the actual publisher without starting AppKit or a collector.
+        publisher = main.read_text().split("    lazy var visibleUsageUpdates", 1)[1].split("\n    }", 1)[0]
+        program = """
+import Combine
+final class Store {
+    @Published var usage: Int?
+    var popoverVisible = false
+    var isOffline = false
+    lazy var visibleUsageUpdates""" + publisher + """
+    }
+}
+let store = Store()
+var charts: [Int] = []
+var menu: [Int] = []
+let chart = store.visibleUsageUpdates.sink { charts.append($0!) }
+let status = store.$usage.compactMap { $0 }.sink { menu.append($0) }
+store.usage = 1
+store.popoverVisible = true
+store.usage = 2
+store.popoverVisible = false
+store.usage = 3
+store.usage = 4
+store.popoverVisible = true
+store.usage = 5
+store.isOffline = true
+store.usage = 6
+precondition(charts == [2, 5] && menu == [1, 2, 3, 4, 5, 6])
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["swift", "-module-cache-path", tmp, "-"], input=program,
+                           text=True, check=True, timeout=90)
 
     def test_dashboard_days_are_cached_only_when_changed(self):
         cache = {"_dirty": False}

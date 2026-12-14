@@ -440,7 +440,7 @@
 "清除 Sub2API 密钥" = "Clear Sub2API key";
 "清除 z.ai 密钥" = "Clear z.ai key";
 "清除失败" = "Clear failed";
-"照这个用法，整个周期约" = "At this pace, the full cycle ≈";
+"用满额度约" = "At quota limit ≈";
 "爆肝日" = "Marathon Day";
 "版本与更新" = "Version & updates";
 "用 VS Code 打开" = "Open in VS Code";
@@ -650,7 +650,6 @@
 " tokens（含推理）" = " tokens (including reasoning)";
 "%@ → %@；按有效读数间的实际时长计算，包含空闲时间。" = "%@ → %@; calculated over the actual interval between valid readings, including idle time.";
 "%@ 个百分点/小时" = "%@ percentage points/hour";
-"Codex 请求平均输出速度" = "Codex request output speed";
 "token/s · 样本" = "token/s · samples";
 "仅本机 · 含思考与首 token 等待，排除可识别的外部工具等待；并非逐 token 生成速度。" = "Local only · Includes reasoning and first-token wait, excluding identifiable external tool wait; this is not token-by-token generation speed.";
 "全部工具 · 仅本机；仅反映已记录范围，补零日期不表示已完整采集。" = "All tools · Local device only. Recorded data only; zero-filled dates do not imply complete collection.";
@@ -685,7 +684,6 @@
 "正在读取 Codex 输出…" = "Reading Codex output…";
 "每日 token 消耗" = "Daily token usage";
 "每日用量读取中；暂不可用时会随下一次用量刷新重试。" = "Loading daily usage; unavailable data will be retried with the next usage refresh.";
-"生成阶段速度（日志估算）" = "Generation speed (log estimate)";
 "等待有效观测" = "Waiting for valid observations";
 "等待有效额度读数" = "Waiting for valid quota readings";
 "等待首次用量采集完成…" = "Waiting for the first usage collection…";
@@ -714,3 +712,48 @@
 "%@ 个百分点" = "%@ percentage points";
 "观测详情" = "Observation details";
 "额度周期边界无法确认" = "Cannot confirm quota cycle boundaries";
+
+"生成阶段速度" = "Generation speed";
+"暂无有效的生成阶段计时" = "No valid generation timing";
+"首个输出到结束的速度估算，来自 %@ 个有效请求，首字等待单独计入 TTFT。" = "Estimated from first output to completion across %@ valid requests. First-token wait is shown as TTFT.";
+"Codex 速度详情" = "Codex speed details";
+"仅本机 · 以首个输出项到用量记录的时间估算，包含计入输出的推理 token。" = "This device only · Estimated from the first output item to the usage record, including reasoning tokens counted in output.";
+"日志估算" = "Log estimate";
+
+/* Today and quota navigation */
+"%@ 个会话" = "%@ sessions";
+"%@ 重置" = "Resets %@";
+"30天" = "30d";
+"上次读数" = "Last reading";
+"今日总量" = "Today";
+"今日概览" = "Today";
+"全部工具 · 7 天" = "All tools · 7d";
+"区间末" = "End";
+"虚线连接采样空档，不计入观测" = "Dashed lines span gaps, not observations";
+"含 %@ 个日志补录点" = "Includes %@ log readings";
+"Codex 日志补录" = "Recovered from Codex logs";
+"周额度剩余" = "Weekly quota left";
+"回到最新" = "Latest";
+"按 API 价格估算" = "Estimated at API rates";
+"最早记录 %@" = "Since %@";
+"模型、性能与额度明细" = "Model, performance and quota details";
+"每日 Token" = "Daily tokens";
+"生成速度" = "Speed";
+"等值 API 金额" = "API equivalent";
+"这段时间没有额度快照" = "No quota readings in this interval";
+"额度变化与模型活动" = "Quota changes and model activity";
+"额度周期" = "Quota cycles";
+"7 天前" = "7d ago";
+"暂无数据的工具 · %@" = "Tools without data · %@";
+"缓存命中 %@" = "Cache hit %@";
+
+"已显示 30 天 · 双指张开放大 · 图外滚动" = "Full 30 days · Pinch out · Scroll outside chart";
+"近一小时更新失败，显示上次样本" = "Recent data unavailable. Showing cached samples.";
+"指针处缩放 · 横滑平移 · 图外上下滚动" = "Pinch at pointer · Swipe to pan · Scroll outside chart";
+"%@ 个样本" = "%@ samples";
+"今日均速" = "Today avg";
+"本机近 1 小时" = "Local · Last hour";
+"近一小时仅统计有效样本，日志不完整" = "Incomplete logs. Only valid recent samples are shown.";
+
+"含 %@ 精选修复" = "Selected fixes from %@";
+"本地修订 %@" = "Local build %@";

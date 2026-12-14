@@ -10,6 +10,7 @@ private enum QuotaHistorySpan: Int, CaseIterable, Identifiable {
     case sixHours = 6
     case day = 24
     case week = 168
+    case month = 720
 
     var id: Int { rawValue }
     var label: String {
@@ -18,20 +19,10 @@ private enum QuotaHistorySpan: Int, CaseIterable, Identifiable {
         case .sixHours: return "6h"
         case .day: return "24h"
         case .week: return L("1周")
+        case .month: return L("30天")
         }
     }
-    var axisStride: Int {
-        switch self {
-        case .hour: return 1
-        case .sixHours: return 2
-        case .day: return 6
-        case .week: return 24
-        default: return 24
-        }
-    }
-    /// 跨度超过一天时,每个刻度都写 HH:mm 会重复出现 00:00,改标日期。
-    var axisShowsDate: Bool { rawValue >= 168 }
-    /// 额度% 快照只留 7 天,再长的跨度没有曲线可画,改用账本里的每日消耗。
+    var axisShowsDate: Bool { rawValue > 24 }
     var showsDailyTokens: Bool { false }
     var days: Int { max(rawValue / 24, 1) }
 }
@@ -51,6 +42,13 @@ struct QuotaHistoryView: View {
 
     @ObservedObject var history: QuotaHistoryStore
     let onLoad: () -> Void
+    var cyclesOnly = false
+    var renderChart = true
+    @State private var expandedEvents = false
+    @State private var viewport = QuotaViewport()
+    private var clock: Date {
+        Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 / 60) * 60)
+    }
     @ObservedObject private var detail = QuotaDetailRepository.shared
     @AppStorage("quotaHistoryTool") private var tool: QuotaHistoryTool = .codex
     @State private var span: QuotaHistorySpan = .day
@@ -80,37 +78,114 @@ struct QuotaHistoryView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
-            cycleSection
-            controls
-            if span.showsDailyTokens {
-                dailyTokensSection
-            } else {
+            if cyclesOnly {
+                cycleSection
+            } else if renderChart {
+                controls
                 quotaCurveSection
             }
-            footnote
         }
-        .onAppear(perform: onLoad)
+        .onAppear { if cyclesOnly { onLoad() } }
+        .onChange(of: cyclesOnly) { if $0 { onLoad() } }
     }
 
     @ViewBuilder
     private var quotaCurveSection: some View {
         let frame = makeFrame()
-        Card(tint: tool.tint) {
-            VStack(alignment: .leading, spacing: 12) {
+        Card(tint: tool.tint, liftsOnHover: false) {
+            VStack(alignment: .leading, spacing: 10) {
                 summary(frame.projection)
-                if let recovery = frame.latestRecovery {
-                    recoveryNotice(recovery, start: frame.start)
-                }
-                if frame.projection.lineData.isEmpty {
-                    emptyState
-                } else {
+                navigation(frame)
+                ZStack {
                     quotaChart(frame)
+                    if frame.projection.lineData.isEmpty {
+                        Text(L("这段时间没有额度快照"))
+                            .font(.system(size: Theme.fontSize(12))).foregroundStyle(Theme.tSecondary)
+                            .allowsHitTesting(false)
+                    }
+                }
+                HStack {
+                    Text(viewport.duration >= QuotaViewport.maximum
+                         ? L("已显示 30 天 · 双指张开放大 · 图外滚动")
+                         : L("指针处缩放 · 横滑平移 · 图外上下滚动"))
+                    Spacer()
+                    if let first = history.earliestObservation {
+                        Text(L("最早记录 %@", Self.eventTimeFormatter.string(from: first)))
+                    }
+                }
+                .font(.system(size: Theme.fontSize(10))).foregroundStyle(Theme.tTertiary)
+                if !frame.projection.gaps.isEmpty || frame.projection.hoverSamples.contains(where: { $0.fromCodexLog }) {
+                    HStack(spacing: 8) {
+                        if !frame.projection.gaps.isEmpty {
+                            Path { p in
+                                p.move(to: CGPoint(x: 0, y: 5))
+                                p.addLine(to: CGPoint(x: 25, y: 5))
+                            }
+                            .stroke(tool.tint, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                            .frame(width: 25, height: 10)
+                            Text(L("虚线连接采样空档，不计入观测"))
+                        }
+                        Spacer()
+                        let count = frame.projection.hoverSamples.filter { $0.fromCodexLog }.count
+                        if count > 0 { Text(L("含 %@ 个日志补录点", Fmt.grouped(count))) }
+                    }
+                    .font(.system(size: Theme.fontSize(10))).foregroundStyle(Theme.tSecondary)
                 }
             }
         }
         dailyConsumptionSection(frame.daily)
-        changesSection(frame.projection)
-        activitySection(frame.projection)
+        DisclosureGroup(L("额度变化与模型活动"), isExpanded: $expandedEvents) {
+            if expandedEvents {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let recovery = frame.latestRecovery {
+                        recoveryNotice(recovery, start: frame.start)
+                    }
+                    changesSection(frame.projection)
+                    activitySection(frame.projection)
+                    footnote
+                }.padding(.top, 8)
+            }
+        }
+        .font(.system(size: Theme.fontSize(11), weight: .medium))
+        .foregroundStyle(Theme.tSecondary)
+    }
+
+    private func select(_ next: QuotaHistorySpan) {
+        span = next
+        viewport = QuotaViewport(duration: Double(next.rawValue * 3600))
+    }
+
+    private func navigation(_ frame: QuotaHistoryFrame) -> some View {
+        HStack(spacing: 9) {
+            Button { viewport = viewport.transformed(shift: -0.8, now: clock) } label: {
+                Image(systemName: "chevron.left").frame(width: 20, height: 20)
+            }.disabled(frame.start <= clock.addingTimeInterval(-QuotaViewport.maximum))
+            Text(Self.eventTimeFormatter.string(from: frame.start) + "  –  " + Self.eventTimeFormatter.string(from: frame.now))
+                .font(.system(size: Theme.fontSize(10.5), weight: .medium, design: .monospaced))
+                .lineLimit(1).minimumScaleFactor(0.8)
+            Button { viewport = viewport.transformed(shift: 0.8, now: clock) } label: {
+                Image(systemName: "chevron.right").frame(width: 20, height: 20)
+            }.disabled(viewport.end == nil)
+            Spacer()
+            Button(L("7 天前")) {
+                let day = Calendar.current.startOfDay(for: clock)
+                if let end = Calendar.current.date(byAdding: .day, value: -6, to: day),
+                   let start = Calendar.current.date(byAdding: .day, value: -7, to: day) {
+                    span = .day
+                    viewport = QuotaViewport(duration: end.timeIntervalSince(start), end: end)
+                }
+            }.foregroundStyle(Theme.codex)
+            Divider().frame(height: 12)
+            Button { viewport = viewport.transformed(scale: 0.5, now: clock) } label: {
+                Image(systemName: "minus.magnifyingglass")
+            }.disabled(viewport.duration >= QuotaViewport.maximum)
+            Button { viewport = viewport.transformed(scale: 2, now: clock) } label: {
+                Image(systemName: "plus.magnifyingglass")
+            }.disabled(viewport.duration <= QuotaViewport.minimum)
+            Button(L("回到最新")) { viewport.end = nil }.foregroundStyle(Theme.codex).disabled(viewport.end == nil)
+        }
+        .font(.system(size: Theme.fontSize(11), weight: .medium))
+        .foregroundStyle(Theme.tSecondary).buttonStyle(.plain)
     }
 
     private func recoveryNotice(_ event: QuotaChangeEvent, start: Date) -> some View {
@@ -127,7 +202,7 @@ struct QuotaHistoryView: View {
             }
             Spacer(minLength: 4)
             if event.timestamp < start {
-                Button(L("查看曲线")) { span = .week }
+                Button(L("查看曲线")) { select(.week) }
                     .font(.system(size: Theme.fontSize(10), weight: .semibold))
                     .buttonStyle(.plain)
                     .foregroundStyle(tool.tint)
@@ -304,7 +379,7 @@ struct QuotaHistoryView: View {
                 Spacer()
                 if let projected = cycle.projectedTotal {
                     VStack(alignment: .trailing, spacing: 2) {
-                        Text(L("照这个用法，整个周期约"))
+                        Text(L("用满额度约"))
                             .font(.system(size: Theme.fontSize(9.5)))
                             .foregroundStyle(Theme.tTertiary)
                         Text(Fmt.human(projected))
@@ -552,31 +627,40 @@ struct QuotaHistoryView: View {
             }
             Spacer()
             if !span.showsDailyTokens {
-                Picker("", selection: $tool) {
-                    ForEach(QuotaHistoryTool.allCases) { tool in
-                        Text(tool.rawValue).tag(tool)
+                HStack(spacing: 2) {
+                    ForEach(QuotaHistoryTool.allCases) { option in
+                        Button { tool = option } label: {
+                            Text(option.rawValue).font(.system(size: Theme.fontSize(10.5), weight: .medium))
+                                .foregroundStyle(tool == option ? Theme.tPrimary : Theme.tSecondary)
+                                .padding(.horizontal, 10).frame(height: 23)
+                                .background(tool == option ? tool.tint.opacity(0.26) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain)
                     }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 164)
-                .controlSize(.mini)
+                }.padding(2).background(.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
             }
-            Picker("", selection: $span) {
-                ForEach(QuotaHistorySpan.allCases) { span in
-                    Text(span.label).tag(span)
+            HStack(spacing: 2) {
+                ForEach(QuotaHistorySpan.allCases) { preset in
+                    let active = viewport.duration == Double(preset.rawValue * 3600)
+                    Button { select(preset) } label: {
+                        Text(preset.label).font(.system(size: Theme.fontSize(10.5), weight: .semibold))
+                            .foregroundStyle(active ? Theme.tPrimary : Theme.tSecondary)
+                            .frame(width: 38, height: 23)
+                            .background(active ? tool.tint.opacity(0.26) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain)
                 }
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 216)
-            .controlSize(.mini)
+            }.padding(2).background(.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
         }
     }
 
     private func summary(_ projection: QuotaHistoryProjection) -> some View {
-        HStack(spacing: 13) {
+        let reading = tool == .codex ? projection.points.last?.codexReadingAt : projection.points.last?.claudeReadingAt
+        let stale = reading.map { clock.timeIntervalSince1970 - Double($0) > 360 } ?? true
+        return HStack(spacing: 13) {
             ForEach(projection.windowNames, id: \.self) { window in
                 quotaSummary(
-                    title: summaryTitle(for: window),
+                    title: (viewport.end != nil ? L("区间末") + " · " : stale ? L("上次读数") + " · " : "") + summaryTitle(for: window),
                     value: projection.latestValues[window],
                     tint: seriesColor(for: window)
                 )
@@ -590,9 +674,11 @@ struct QuotaHistoryView: View {
                     .foregroundStyle(Theme.tPrimary)
             }
             Spacer()
-            consumptionRateSummary(QuotaTrendCache.shared.analysis(
-                points: history.points, tool: tool).rate)
-            if let largest = projection.dropEvents.max(by: { $0.drop < $1.drop }) {
+            if viewport.end == nil {
+                consumptionRateSummary(QuotaTrendCache.shared.analysis(
+                    points: history.points, tool: tool).rate)
+            }
+            if tool == .codex, let largest = projection.dropEvents.max(by: { $0.drop < $1.drop }) {
                 VStack(alignment: .trailing, spacing: 3) {
                     Text(L("最大区间下降"))
                         .font(.system(size: Theme.fontSize(9.5)))
@@ -647,6 +733,7 @@ struct QuotaHistoryView: View {
             start: frame.start,
             end: frame.now,
             span: span,
+            navigation: $viewport, referenceTime: clock,
             colors: Dictionary(
                 uniqueKeysWithValues: frame.projection.windowNames.map {
                     ($0, seriesColor(for: $0))
@@ -684,11 +771,11 @@ struct QuotaHistoryView: View {
             } else {
                 ForEach(Array(projection.changeEvents.prefix(8))) { event in
                     HStack(spacing: 8) {
-                        Text((span.axisShowsDate ? Self.eventTimeFormatter : Self.timeFormatter)
+                        Text((viewport.duration > 86400 || viewport.end != nil ? Self.eventTimeFormatter : Self.timeFormatter)
                             .string(from: event.timestamp))
                             .font(.system(size: Theme.fontSize(9.5), design: .monospaced))
                             .foregroundStyle(Theme.tTertiary)
-                            .frame(width: span.axisShowsDate ? 78 : 40, alignment: .leading)
+                            .frame(width: viewport.duration > 86400 || viewport.end != nil ? 78 : 40, alignment: .leading)
                         // 列宽按这个工具最长的窗口名来定：中文 42 点够用，
                         // 译文（Semaine · Fable）会折成两行，各行也要对齐。
                         ZStack(alignment: .leading) {
@@ -729,12 +816,12 @@ struct QuotaHistoryView: View {
             } else {
                 ForEach(Array(projection.activityEvents.prefix(8))) { event in
                     HStack(spacing: 8) {
-                        Text(Self.timeFormatter.string(
+                        Text(Self.eventTimeFormatter.string(
                             from: Date(timeIntervalSince1970: TimeInterval(event.timestamp))
                         ))
                             .font(.system(size: Theme.fontSize(9.5), design: .monospaced))
                             .foregroundStyle(Theme.tTertiary)
-                            .frame(width: 40, alignment: .leading)
+                            .frame(width: 86, alignment: .leading)
                         activityText(event.activity)
                         Spacer()
                     }
@@ -751,17 +838,18 @@ struct QuotaHistoryView: View {
     }
 
     private func makeFrame() -> QuotaHistoryFrame {
-        let now = Date()
-        let start = now.addingTimeInterval(TimeInterval(-span.rawValue * 60 * 60))
+        let range = viewport.bounds(now: clock)
+        let start = range.lowerBound
+        let now = range.upperBound
         return QuotaHistoryFrame(
             now: now,
             start: start,
             projection: QuotaHistoryProjection(
-                points: history.points(since: start),
+                points: history.chartPoints(from: start, through: now),
                 tool: tool
             ),
-            latestRecovery: QuotaHistoryProjection.latestRecovery(from: history.points, tool: tool),
-            daily: QuotaTrendCache.shared.analysis(points: history.points, tool: tool, now: now).daily
+            latestRecovery: expandedEvents && viewport.end == nil ? QuotaHistoryProjection.latestRecovery(from: history.points, tool: tool) : nil,
+            daily: QuotaTrendCache.shared.analysis(points: history.points, tool: tool, now: clock).daily
         )
     }
 
@@ -1049,24 +1137,50 @@ private struct QuotaHistoryChart: View {
     let start: Date
     let end: Date
     let span: QuotaHistorySpan
+    var navigation: Binding<QuotaViewport>? = nil
+    var referenceTime: Date? = nil
+    @State private var pointer = QuotaPointer()
     let colors: [String: Color]
 
     @State private var hover: (sample: QuotaHoverSample, x: CGFloat)?
 
+    private var axisTicks: [Date] {
+        let seconds = end.timeIntervalSince(start)
+        let step = [900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 432000, 604800]
+            .first { Double($0) * 6 >= seconds } ?? 604800
+        let origin = Calendar.current.startOfDay(for: start)
+        let first = ceil(start.timeIntervalSince(origin) / Double(step)) * Double(step)
+        // Leave enough room for the rightmost date label instead of showing an ellipsis.
+        return stride(from: first, through: end.timeIntervalSince(origin) - seconds * 0.07, by: Double(step)).map {
+            origin.addingTimeInterval($0)
+        }
+    }
+
+    private var verticalRange: ClosedRange<Double> {
+        let values = projection.lineData.map(\.remaining)
+        guard let low = values.min(), let high = values.max(), high - low < 40 else { return 0...100 }
+        let lower = max(0, min(90, floor((low - 2) / 5) * 5))
+        return lower...min(100, max(lower + 10, ceil((high + 2) / 5) * 5))
+    }
+
     var body: some View {
         let recoveryIDs = Set(projection.recoveryEvents.map(\.id))
+        let yRange = verticalRange
+        let extent = yRange.upperBound - yRange.lowerBound
+        let interval = extent > 50 ? 25 : (extent > 25 ? 10 : 5)
+        let ticks = Array(stride(from: Int(yRange.lowerBound), through: Int(yRange.upperBound), by: interval))
         Chart {
             ForEach(projection.lineData) { item in
                 LineMark(
                     x: .value(L("时间"), item.timestamp),
                     y: .value(L("剩余额度"), item.remaining),
-                    series: .value(L("额度窗口"), L(item.window))
+                    series: .value(L("额度窗口"), item.window + String(item.segment))
                 )
                 .foregroundStyle(by: .value(L("额度窗口"), L(item.window)))
                 .interpolationMethod(.stepEnd)
                 .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
             }
-            ForEach(projection.markerData) { item in
+            ForEach(projection.markerData.filter { projection.latestDatumIDs.contains($0.id) || recoveryIDs.contains($0.id) }) { item in
                 let isLatest = projection.latestDatumIDs.contains(item.id)
                 let isRecovery = recoveryIDs.contains(item.id)
                 PointMark(
@@ -1078,7 +1192,7 @@ private struct QuotaHistoryChart: View {
                 .symbolSize(isRecovery ? 64 : (isLatest ? 16 : 8))
                 .opacity(isRecovery || isLatest ? 1 : 0.62)
             }
-            if let recovery = projection.recoveryEvents.first {
+            if let recovery = projection.recoveryEvents.first, end.timeIntervalSince(start) <= 7 * 86400 {
                 RuleMark(x: .value(L("时间"), recovery.timestamp))
                     .foregroundStyle((colors[recovery.window] ?? Theme.codex).opacity(0.5))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
@@ -1090,29 +1204,36 @@ private struct QuotaHistoryChart: View {
             }
         }
         .transaction { $0.animation = nil }
-        .chartXScale(domain: start ... end)
-        .chartYScale(domain: 0 ... 100, range: .plotDimension(padding: 5))
+        .chartXScale(domain: start ... end, range: .plotDimension(padding: 0))
+        .chartYScale(domain: yRange, range: .plotDimension(padding: 8))
         // 图例显示译名；颜色仍按数据里的窗口标识取，两边同一个顺序对上。
         .chartForegroundStyleScale(
             domain: projection.windowNames.map { L($0) },
             range: projection.windowNames.map { colors[$0] ?? Theme.claude }
         )
         .chartLegend(position: .top, alignment: .trailing, spacing: 10)
+        .chartLegend(projection.windowNames.count == 1 ? .hidden : .visible)
         .chartXAxis {
-            AxisMarks(values: .stride(by: .hour, count: span.axisStride)) { value in
+            AxisMarks(values: axisTicks) { value in
                 AxisGridLine().foregroundStyle(Color.white.opacity(0.06))
                 AxisTick().foregroundStyle(Color.white.opacity(0.18))
-                AxisValueLabel(
-                    format: span.axisShowsDate
-                        ? .dateTime.month(.twoDigits).day(.twoDigits)
-                        : .dateTime.hour().minute()
-                )
+                AxisValueLabel {
+                    if let date = value.as(Date.self) {
+                        if end.timeIntervalSince(start) >= 3 * 86400 {
+                            Text(date, format: .dateTime.month(.twoDigits).day(.twoDigits))
+                        } else if end.timeIntervalSince(start) > 86400 {
+                            Text(date, format: .dateTime.day(.twoDigits).hour().minute())
+                        } else {
+                            Text(date, format: .dateTime.hour().minute())
+                        }
+                    }
+                }
                     .font(.system(size: Theme.fontSize(8.5), design: .monospaced))
                     .foregroundStyle(Theme.tTertiary)
             }
         }
         .chartYAxis {
-            AxisMarks(position: .leading, values: [0, 25, 50, 75, 100]) { value in
+            AxisMarks(position: .leading, values: ticks) { value in
                 AxisGridLine().foregroundStyle(Color.white.opacity(0.08))
                 AxisValueLabel {
                     if let number = value.as(Int.self) {
@@ -1123,19 +1244,39 @@ private struct QuotaHistoryChart: View {
                 .foregroundStyle(Theme.tTertiary)
             }
         }
-        .frame(height: 235)
+        .frame(height: 200)
+        .onChange(of: start) { _ in hover = nil }
+        .onChange(of: projection.windowNames) { _ in hover = nil }
         .chartOverlay { proxy in
             GeometryReader { geometry in
                 let plot = geometry[proxy.plotAreaFrame]
+                ForEach(projection.windowNames, id: \.self) { window in
+                    Path { path in
+                        for gap in projection.gaps where gap.from.window == window {
+                            guard let x0 = proxy.position(forX: gap.from.timestamp),
+                                  let x1 = proxy.position(forX: gap.to.timestamp),
+                                  let y0 = proxy.position(forY: gap.from.remaining),
+                                  let y1 = proxy.position(forY: gap.to.remaining) else { continue }
+                            path.move(to: CGPoint(x: plot.minX + x0, y: plot.minY + y0))
+                            path.addLine(to: CGPoint(x: plot.minX + x1, y: plot.minY + y1))
+                        }
+                    }
+                    .stroke((colors[window] ?? Theme.codex).opacity(0.76),
+                            style: StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [4, 3]))
+                    .allowsHitTesting(false)
+                }
                 Rectangle()
                     .fill(.clear)
                     .contentShape(Rectangle())
                     .onContinuousHover { phase in
                         switch phase {
                         case .active(let location):
+                            pointer.fraction = plot.contains(location) && plot.width > 0
+                                ? (location.x - plot.minX) / plot.width : nil
                             guard plot.contains(location),
                                   let date: Date = proxy.value(atX: location.x - plot.minX),
                                   let sample = projection.nearestHoverSample(to: date),
+                                  abs(sample.timestamp.timeIntervalSince(date)) <= 600,
                                   let x = proxy.position(forX: sample.timestamp)
                             else {
                                 hover = nil
@@ -1143,9 +1284,16 @@ private struct QuotaHistoryChart: View {
                             }
                             hover = (sample: sample, x: x + plot.minX)
                         case .ended:
+                            pointer.fraction = nil
                             hover = nil
                         }
                     }
+                if let navigation, let referenceTime, !OffscreenRender.suppressTips {
+                    QuotaInputRegion(viewport: navigation, now: referenceTime, pointer: pointer)
+                        .frame(width: plot.width, height: plot.height)
+                        .position(x: plot.midX, y: plot.midY)
+                        .allowsHitTesting(false)
+                }
                 if let hover {
                     hoverBubble(at: hover, plot: plot)
                 }
@@ -1174,6 +1322,9 @@ private struct QuotaHistoryChart: View {
                     Text(Self.timeFormatter.string(from: hover.sample.timestamp))
                         .font(.system(size: Theme.fontSize(9.5), weight: .semibold, design: .monospaced))
                         .foregroundStyle(Theme.tPrimary)
+                    if hover.sample.fromCodexLog {
+                        Text(L("Codex 日志补录")).font(.system(size: Theme.fontSize(9))).foregroundStyle(Theme.codex)
+                    }
                     ForEach(hover.sample.rows) { row in
                         HStack(spacing: 4) {
                             Circle()
@@ -1220,7 +1371,126 @@ private struct QuotaHistoryChart: View {
 
     private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
+        formatter.dateFormat = "MM-dd HH:mm"
         return formatter
     }()
+}
+
+private final class QuotaPointer {
+    var fraction: Double?
+}
+
+/// The host is inside a vertical SwiftUI ScrollView. Observe native events
+/// before the enclosing scroll view or chart recognizers claim the gesture.
+/// This monitor is local to Tokei and only handles the visible chart bounds.
+private struct QuotaInputRegion: NSViewRepresentable {
+    @Binding var viewport: QuotaViewport
+    let now: Date
+
+    let pointer: QuotaPointer
+
+    func makeNSView(context: Context) -> Region { Region() }
+    func updateNSView(_ view: Region, context: Context) {
+        view.pointer = pointer
+        view.binding = $viewport
+        view.now = now
+    }
+    static func dismantleNSView(_ view: Region, coordinator: ()) { view.stop() }
+
+    final class Region: NSView {
+        var binding: Binding<QuotaViewport>?
+        var now = Date()
+        weak var pointer: QuotaPointer?
+        private var anchor: Double?
+        private var lastPinch = -Double.infinity
+        private var monitor: Any?
+        private var dragX: CGFloat?
+        private var pending: QuotaViewport?
+        private var work: DispatchWorkItem?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [
+                .magnify, .scrollWheel, .leftMouseDown, .leftMouseDragged, .leftMouseUp
+            ]) { [weak self] event in
+                self?.handle(event) == true ? nil : event
+            }
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            anchor = nil
+            lastPinch = -Double.infinity
+            work?.cancel()
+            work = nil
+            dragX = nil
+            pending = nil
+        }
+
+        private func handle(_ event: NSEvent) -> Bool {
+            guard let window, window.isVisible, !isHiddenOrHasHiddenAncestor,
+                  event.window == nil || event.window === window,
+                  let binding else { return false }
+            let point = convert(event.window == nil
+                ? window.convertPoint(fromScreen: event.locationInWindow) : event.locationInWindow, from: nil)
+            if event.type == .leftMouseUp {
+                let captured = dragX != nil
+                dragX = nil
+                return captured
+            }
+            let width = max(1, bounds.width)
+            let current = pending ?? binding.wrappedValue
+            if event.type == .leftMouseDragged, let origin = dragX {
+                dragX = point.x
+                enqueue(current.transformed(shift: (origin - point.x) / width, now: now))
+                return true
+            }
+            let time = ProcessInfo.processInfo.systemUptime
+            let inside = bounds.contains(point) && visibleRect.contains(point)
+            let continuing = event.type == .magnify && !event.phase.contains(.began)
+                && anchor != nil && (!event.phase.isEmpty || time - lastPinch < 0.5)
+            // Absorb interleaved and trailing trackpad deltas even at a plot edge.
+            if event.type == .scrollWheel && time - lastPinch < 0.24 { return true }
+            guard inside || continuing else { return false }
+            switch event.type {
+            case .magnify:
+                // AppKit reports incremental deltas, not cumulative scale.
+                let scale = exp(Double(event.magnification) * 1.8)
+                if !continuing { anchor = pointer?.fraction ?? (point.x - bounds.minX) / width }
+                lastPinch = time
+                enqueue(current.transformed(scale: scale, anchor: anchor ?? 0.5, now: now))
+                if !event.phase.intersection([.ended, .cancelled]).isEmpty { anchor = nil }
+            case .scrollWheel:
+                let dx = event.scrollingDeltaX
+                // While over the plot, reserve two-finger input for the chart.
+                // A vertical swipe elsewhere still scrolls the page.
+                guard abs(dx) > abs(event.scrollingDeltaY) else { return true }
+                let pixels = event.hasPreciseScrollingDeltas ? dx : dx * 12
+                enqueue(current.transformed(shift: -pixels / width, now: now))
+            case .leftMouseDown:
+                dragX = point.x
+                if event.clickCount == 2 { enqueue(QuotaViewport()) }
+            default: return false
+            }
+            return true
+        }
+
+        // Account for every trackpad delta but render at most once per frame.
+        private func enqueue(_ value: QuotaViewport) {
+            pending = value
+            guard work == nil else { return }
+            let task = DispatchWorkItem { [weak self] in
+                guard let self, let pending else { return }
+                self.pending = nil
+                self.work = nil
+                if binding?.wrappedValue != pending { binding?.wrappedValue = pending }
+            }
+            work = task
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 30, execute: task)
+        }
+    }
 }

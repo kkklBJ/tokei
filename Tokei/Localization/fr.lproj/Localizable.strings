@@ -368,7 +368,7 @@
 "清除 Sub2API 密钥" = "Effacer la clé Sub2API";
 "清除 z.ai 密钥" = "Effacer la clé z.ai";
 "清除失败" = "Échec de l'effacement";
-"照这个用法，整个周期约" = "À ce rythme, le cycle complet ≈";
+"用满额度约" = "Quota épuisé ≈";
 "版本与更新" = "Version et mises à jour";
 "用 VS Code 打开" = "Ouvrir dans VS Code";
 "用于了解应用的活跃安装数量，默认开启，可随时关闭。每次启动仅尝试上报一次随机安装 ID、Tokei 版本及系统名称和主次版本。服务端记录首次和最近活跃时间，并保存最近一次来源 IP。不会上传账号、项目、对话、Token、费用或额度。关闭后停止发送，重新开启于下次启动生效；安装 ID 不参与多设备同步。" = "Utilisé pour évaluer le nombre d'installations actives. Activé par défaut, désactivable à tout moment. Envoie un ID aléatoire, version de Tokei et OS. Aucun compte, projet, jeton ou quota n'est téléversé.";
@@ -557,3 +557,6 @@
 "豆包工作额度查询" = "Consultation du quota Doubao Work";
 "首次连接时登录豆包官网，登录状态在 Tokei 中保留。之后每 5 分钟静默刷新额度；登录失效时不会自动弹窗。关闭后停止查询，保留登录状态。" = "Connectez-vous à Doubao à la première connexion. Tokei conserve la session et actualise discrètement le quota toutes les 5 minutes. Une session expirée ne déclenche aucune fenêtre. Désactiver arrête les requêtes et conserve la session.";
 "额度连接为试验功能，登录兼容性仍在验证。" = "La connexion au quota est expérimentale ; la compatibilité de connexion reste à vérifier.";
+
+"含 %@ 精选修复" = "Correctifs choisis de %@";
+"本地修订 %@" = "Version locale %@";
