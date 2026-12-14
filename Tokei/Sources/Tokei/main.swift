@@ -746,6 +746,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         store.popoverVisible = false
+        DashboardRepository.shared.discardPendingReloads()
         stopFollowingAnchorWindow()
         popoverAnchor.close()
     }

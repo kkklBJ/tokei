@@ -243,6 +243,11 @@ final class DashboardRepository {
         payloads[period.rawValue]
     }
 
+    // Let the current load finish, but don't launch another after closing.
+    func discardPendingReloads() {
+        reloadPending.removeAll()
+    }
+
     func sourceDidRefresh() {
         revision &+= 1
         loadedAt.removeAll()
