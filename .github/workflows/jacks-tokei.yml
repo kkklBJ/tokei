@@ -19,15 +19,27 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             grep -Fq "static let releaseTag = \"$GITHUB_REF_NAME\"" Tokei/Sources/Tokei/Updater.swift
           fi
-          PYTHONPATH=tests python3 -m unittest test_updater_security test_quota_cycles test_quota_detail_model test_localization test_packaging
+          PYTHONPATH=tests python3 -m unittest test_updater_security test_quota_cycles test_quota_detail_model test_localization test_packaging \
+            test_auto_pricing test_pricing_cache test_codex_reserve test_gemini_usage \
+            test_usage_card_sorting.UsageCardSortingTests.test_native_card_ordering \
+            test_quota_history.QuotaHistoryTests.test_minute_aggregation_activity_and_retention
       - name: Build universal DMG
         run: TOKEI_CODESIGN_IDENTITY=- bash Tokei/package.sh
+      - name: Prepare release notes
+        run: |
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          if [[ "$GITHUB_REF_TYPE" == tag && -s "$notes" ]]; then
+            cp "$notes" Tokei/release-notes.md
+          else
+            echo "macOS 13+ · Apple Silicon + Intel · Python 3。使用临时签名，未公证。请先退出原版 Tokei。[安装说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/INSTALL.md)" > Tokei/release-notes.md
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: macOS
           path: |
             Tokei/Jacks-Tokei.dmg
             Tokei/latest.json
+            Tokei/release-notes.md
           if-no-files-found: error
   publish:
     needs: build
@@ -48,4 +60,4 @@ jobs:
             '.tag_name == $tag and .sha256 == $digest' latest.json >/dev/null
           gh release create "$GITHUB_REF_NAME" Jacks-Tokei.dmg latest.json \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Jack's Tokei $GITHUB_REF_NAME" \
-            --notes "macOS 13+ · Apple Silicon + Intel · Python 3。使用临时签名，未公证。请先退出原版 Tokei。[安装说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/INSTALL.md)"
+            --notes-file release-notes.md
