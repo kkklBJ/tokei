@@ -508,6 +508,37 @@ struct QuotaHistoryProjection {
             <= abs(after.timestamp.timeIntervalSince(date)) ? before : after
     }
 
+    // Preserve actual change times. Shorten only the flat lead-in to a small
+    // drop, so nearby drops join smoothly without rounding a refill or a gap.
+    func trendLine(duration: TimeInterval) -> [QuotaChartDatum] {
+        guard duration > 3600 else { return lineData }
+        let lead = min(45 * 60, (duration - 3600) / 36)
+        var result: [QuotaChartDatum] = []
+        result.reserveCapacity(lineData.count)
+        for sample in lineData {
+            if let last = result.last, last.window == sample.window,
+               last.segment == sample.segment, last.remaining != sample.remaining {
+                let drop = last.remaining - sample.remaining
+                let ramp = drop > 0 && drop <= 2 ? lead : 1
+                let edge = sample.timestamp.addingTimeInterval(-ramp)
+                if result.count >= 2 {
+                    let prev = result[result.count - 2]
+                    if prev.window == last.window && prev.segment == last.segment &&
+                        prev.remaining == last.remaining {
+                        result.removeLast()
+                    }
+                }
+                if let start = result.last, edge.timeIntervalSince(start.timestamp) >= 1 {
+                    var shoulder = last
+                    shoulder.timestamp = edge
+                    result.append(shoulder)
+                }
+            }
+            result.append(sample)
+        }
+        return result
+    }
+
     /// Keeps both sides of every value transition, plus the first and last
     /// samples, so a step chart remains visually exact while flat minute-by-
     /// minute plateaus no longer create hundreds of redundant marks.

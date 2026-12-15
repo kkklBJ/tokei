@@ -21,7 +21,7 @@ private enum LaunchAgentLoginItemError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidApplication:
-            return L("找不到 Tokei.app，请将应用移到“应用程序”后重试")
+            return L("找不到 Jack's Tokei.app，请将应用移到“应用程序”后重试")
         case .commandFailed(let message):
             return message.isEmpty ? L("系统未能加载登录项") : L("系统未能加载登录项：%@", message)
         }
@@ -32,7 +32,7 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
     typealias CommandResult = (status: Int32, output: String)
     typealias CommandRunner = ([String]) -> CommandResult
 
-    static let label = "com.tokei.app.login"
+    static let label = "com.kkklbj.jackstokei.login"
 
     let diagnosticName = "launchAgent"
     let applicationURL: URL
@@ -161,7 +161,7 @@ private enum LoginItemManagerError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .applicationNotFound:
-            return L("找不到可注册的 Tokei.app，请将应用移到“应用程序”后重试")
+            return L("找不到可注册的 Jack's Tokei.app，请将应用移到“应用程序”后重试")
         }
     }
 }

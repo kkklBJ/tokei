@@ -90,7 +90,7 @@ public enum UpdateInstaller {
 
         [ -f "$plist" ] || return 1
         bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist" 2>/dev/null) || return 1
-        [ "$bundle_id" = "com.tokei.app" ] || return 1
+        [ "$bundle_id" = "com.kkklbj.jackstokei" ] || return 1
         executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist" 2>/dev/null) || return 1
         [ "$executable" = "Tokei" ] || return 1
         [ -f "$candidate/Contents/MacOS/$executable" ] || return 1
@@ -113,11 +113,11 @@ public enum UpdateInstaller {
     /bin/mkdir -p "$MOUNT_DIR" || fail
     /usr/bin/hdiutil attach "$DMG_PATH" -nobrowse -quiet -readonly -mountpoint "$MOUNT_DIR" || fail
     MOUNTED=1
-    validate_app "$MOUNT_DIR/Tokei.app" || fail
+    validate_app "$MOUNT_DIR/Jack's Tokei.app" || fail
     [ ! -e "$BACKUP_PATH" ] || /bin/rm -rf "$BACKUP_PATH" || fail
     /bin/mv "$APP_PATH" "$BACKUP_PATH" || fail
     OLD_MOVED=1
-    /bin/cp -R "$MOUNT_DIR/Tokei.app" "$APP_PATH" || fail
+    /bin/cp -R "$MOUNT_DIR/Jack's Tokei.app" "$APP_PATH" || fail
     /usr/bin/xattr -cr "$APP_PATH" >/dev/null 2>&1 || true
     validate_app "$APP_PATH" || fail
     if ! /usr/bin/hdiutil detach "$MOUNT_DIR" -quiet >/dev/null 2>&1; then
@@ -142,10 +142,8 @@ public enum ShellEscaping {
 public enum UpdateSecurity {
     private static let metadataHosts: Set<String> = [
         "api.github.com",
-        "dl.lanshuagent.com",
     ]
     private static let downloadSourceHosts: Set<String> = [
-        "dl.lanshuagent.com",
         "github.com",
     ]
     private static let downloadRedirectHosts: Set<String> = [
@@ -199,7 +197,7 @@ public enum UpdateSecurity {
         guard let rawURL = urlString,
               let url = URL(string: rawURL),
               isAllowedDownloadSourceURL(url),
-              url.pathExtension.lowercased() == "dmg",
+              url.deletingLastPathComponent().lastPathComponent == tag,
               let digest = normalizedSHA256(digestString) else {
             return nil
         }
@@ -207,15 +205,17 @@ public enum UpdateSecurity {
     }
 
     public static func isAllowedMetadataURL(_ url: URL) -> Bool {
-        isAllowedHTTPSURL(url, hosts: metadataHosts)
+        isAllowedHTTPSURL(url, hosts: metadataHosts) &&
+            url.absoluteString == "https://api.github.com/repos/kkklBJ/tokei/releases/latest"
     }
 
     public static func isAllowedDownloadSourceURL(_ url: URL) -> Bool {
-        isAllowedHTTPSURL(url, hosts: downloadSourceHosts)
+        isAllowedHTTPSURL(url, hosts: downloadSourceHosts) &&
+            url.absoluteString.range(of: #"^https://github[.]com/kkklBJ/tokei/releases/download/v[0-9]+[.][0-9]+[.][0-9]+/Jacks-Tokei[.]dmg$"#, options: .regularExpression) != nil
     }
 
     public static func isAllowedDownloadResponseURL(_ url: URL) -> Bool {
-        isAllowedHTTPSURL(url, hosts: downloadSourceHosts.union(downloadRedirectHosts))
+        isAllowedDownloadSourceURL(url) || isAllowedHTTPSURL(url, hosts: downloadRedirectHosts)
     }
 
     public static func normalizedSHA256(_ raw: String?) -> String? {

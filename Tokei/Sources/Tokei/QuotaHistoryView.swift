@@ -621,7 +621,8 @@ struct QuotaHistoryView: View {
                 Text(L("额度轨迹"))
                     .font(.system(size: Theme.fontSize(14), weight: .bold))
                     .foregroundStyle(Theme.tPrimary)
-                Text(span.showsDailyTokens ? L("按天聚合 · 真实 token 消耗") : L("按分钟聚合 · 剩余额度"))
+                Text(span.showsDailyTokens ? L("按天聚合 · 真实 token 消耗") :
+                     (viewport.duration > 3600 ? L("平滑趋势 · 悬停看实测") : L("按分钟聚合 · 剩余额度")))
                     .font(.system(size: Theme.fontSize(9.5)))
                     .foregroundStyle(Theme.tTertiary)
             }
@@ -1165,20 +1166,21 @@ private struct QuotaHistoryChart: View {
 
     var body: some View {
         let recoveryIDs = Set(projection.recoveryEvents.map(\.id))
+        let duration = end.timeIntervalSince(start)
         let yRange = verticalRange
         let extent = yRange.upperBound - yRange.lowerBound
         let interval = extent > 50 ? 25 : (extent > 25 ? 10 : 5)
         let ticks = Array(stride(from: Int(yRange.lowerBound), through: Int(yRange.upperBound), by: interval))
         Chart {
-            ForEach(projection.lineData) { item in
+            ForEach(projection.trendLine(duration: duration)) { item in
                 LineMark(
                     x: .value(L("时间"), item.timestamp),
                     y: .value(L("剩余额度"), item.remaining),
                     series: .value(L("额度窗口"), item.window + String(item.segment))
                 )
                 .foregroundStyle(by: .value(L("额度窗口"), L(item.window)))
-                .interpolationMethod(.stepEnd)
-                .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+                .interpolationMethod(duration > 3600 ? .monotone : .stepEnd)
+                .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
             }
             ForEach(projection.markerData.filter { projection.latestDatumIDs.contains($0.id) || recoveryIDs.contains($0.id) }) { item in
                 let isLatest = projection.latestDatumIDs.contains(item.id)
@@ -1261,8 +1263,8 @@ private struct QuotaHistoryChart: View {
                             path.addLine(to: CGPoint(x: plot.minX + x1, y: plot.minY + y1))
                         }
                     }
-                    .stroke((colors[window] ?? Theme.codex).opacity(0.76),
-                            style: StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [4, 3]))
+                    .stroke((colors[window] ?? Theme.codex).opacity(0.55),
+                            style: StrokeStyle(lineWidth: 1.35, lineCap: .round, dash: [4, 3]))
                     .allowsHitTesting(false)
                 }
                 Rectangle()

@@ -1,0 +1,47 @@
+name: Jack's Tokei macOS
+on:
+  push:
+    tags: ['v[0-9]*.[0-9]*.[0-9]*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository == 'kkklBJ/tokei'
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify tag and run focused regressions
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            grep -Fq "static let releaseTag = \"$GITHUB_REF_NAME\"" Tokei/Sources/Tokei/Updater.swift
+          fi
+          PYTHONPATH=tests python3 -m unittest test_updater_security test_quota_cycles test_quota_detail_model test_localization test_packaging
+      - name: Build universal DMG
+        run: TOKEI_CODESIGN_IDENTITY=- bash Tokei/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macOS
+          path: Tokei/Jacks-Tokei.dmg*
+          if-no-files-found: error
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macOS
+      - name: Publish verified package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c Jacks-Tokei.dmg.sha256
+          gh release create "$GITHUB_REF_NAME" Jacks-Tokei.dmg Jacks-Tokei.dmg.sha256 \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Jack's Tokei $GITHUB_REF_NAME" \
+            --notes "macOS 13+ · Apple Silicon + Intel · Python 3。使用临时签名，未公证。请先退出原版 Tokei。[安装说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/INSTALL.md)"

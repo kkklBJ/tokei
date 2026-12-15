@@ -551,7 +551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             summaryParts.insert(L("多设备同步已连续失败 %@ 次，请打开设置查看", store.syncFailStreak), at: 0)
         }
         let summary = summaryParts.joined(separator: " · ")
-        let accessibility = summary.isEmpty ? "Tokei" : "Tokei · \(summary)"
+        let accessibility = summary.isEmpty ? "Jack's Tokei" : "Jack's Tokei · \(summary)"
         b.toolTip = accessibility
         b.setAccessibilityLabel(accessibility)
     }

@@ -20,10 +20,10 @@ private enum UpdaterSecurityCheck {
         try testVersionSelection(digest: digest)
 
         try expect(UpdateSecurity.isAllowedMetadataURL(
-            try url("https://api.github.com/repos/cclank/tokei/releases/latest")
+            try url("https://api.github.com/repos/kkklBJ/tokei/releases/latest")
         ), "GitHub metadata URL should be allowed")
         try expect(UpdateSecurity.isAllowedDownloadSourceURL(
-            try url("https://dl.lanshuagent.com/tokei/Tokei-v1.0.14.dmg")
+            try url("https://github.com/kkklBJ/tokei/releases/download/v1.0.14/Jacks-Tokei.dmg")
         ), "official mirror should be allowed")
         try expect(UpdateSecurity.isAllowedDownloadResponseURL(
             try url("https://release-assets.githubusercontent.com/github-production-release-asset/file")
@@ -39,15 +39,18 @@ private enum UpdaterSecurityCheck {
             try url("https://github.com@evil.example/Tokei.dmg")
         ), "userinfo host confusion should be rejected")
         try expect(!UpdateSecurity.isAllowedDownloadSourceURL(
-            try url("https://github.com:444/cclank/tokei/Tokei.dmg")
+            try url("https://github.com:444/kkklBJ/tokei/Tokei.dmg")
         ), "unexpected port should be rejected")
 
+        try expect(!UpdateSecurity.isAllowedDownloadSourceURL(
+            try url("https://github.com/cclank/tokei/releases/download/v1.0.14/Jacks-Tokei.dmg")
+        ), "other forks must be rejected")
         let githubJSON: [String: Any] = [
             "tag_name": "v1.0.14",
-            "url": "https://api.github.com/repos/cclank/tokei/releases/1",
+            "url": "https://api.github.com/repos/kkklBJ/tokei/releases/1",
             "assets": [[
                 "name": "Tokei.dmg",
-                "browser_download_url": "https://github.com/cclank/tokei/releases/download/v1.0.14/Tokei.dmg",
+                "browser_download_url": "https://github.com/kkklBJ/tokei/releases/download/v1.0.14/Jacks-Tokei.dmg",
                 "digest": "sha256:\(digest.uppercased())",
             ]],
         ]
@@ -59,14 +62,14 @@ private enum UpdaterSecurityCheck {
 
         let mirrorJSON: [String: Any] = [
             "version": "v1.0.14",
-            "download_url": "https://dl.lanshuagent.com/tokei/Tokei-v1.0.14.dmg",
+            "download_url": "https://github.com/kkklBJ/tokei/releases/download/v1.0.14/Jacks-Tokei.dmg",
             "sha256": digest,
         ]
         try expect(UpdateSecurity.validatedRelease(from: mirrorJSON)?.sha256 == digest,
                    "mirror metadata with a digest should parse")
         try expect(UpdateSecurity.validatedRelease(from: [
             "tag_name": "v1.0.14",
-            "download_url": "https://dl.lanshuagent.com/tokei/Tokei-v1.0.14.dmg",
+            "download_url": "https://github.com/kkklBJ/tokei/releases/download/v1.0.14/Jacks-Tokei.dmg",
         ]) == nil, "missing digest should be rejected")
         try expect(UpdateSecurity.validatedRelease(from: [
             "tag_name": "v1.0.14",
@@ -109,7 +112,7 @@ private enum UpdaterSecurityCheck {
         try fileManager.removeItem(at: secondWorkspace.rootURL)
 
         let sourceRoot = testRoot.appendingPathComponent("dmg-source", isDirectory: true)
-        let sourceApp = sourceRoot.appendingPathComponent("Tokei.app", isDirectory: true)
+        let sourceApp = sourceRoot.appendingPathComponent("Jack's Tokei.app", isDirectory: true)
         try createSignedApp(at: sourceApp, version: "new")
 
         let installedApp = testRoot.appendingPathComponent("Installed Tokei.app", isDirectory: true)
@@ -147,7 +150,7 @@ private enum UpdaterSecurityCheck {
 
         let invalidWorkspace = try UpdateInstaller.createWorkspace(in: testRoot)
         let invalidRoot = testRoot.appendingPathComponent("invalid-dmg-source", isDirectory: true)
-        let invalidApp = invalidRoot.appendingPathComponent("Tokei.app", isDirectory: true)
+        let invalidApp = invalidRoot.appendingPathComponent("Jack's Tokei.app", isDirectory: true)
         try createSignedApp(at: invalidApp, version: "tampered")
         try Data("modified after signing".utf8).write(
             to: invalidApp.appendingPathComponent("Contents/Resources/version.txt")
@@ -200,7 +203,7 @@ private enum UpdaterSecurityCheck {
 
         let plist: [String: Any] = [
             "CFBundleName": "Tokei",
-            "CFBundleIdentifier": "com.tokei.app",
+            "CFBundleIdentifier": "com.kkklbj.jackstokei",
             "CFBundleExecutable": "Tokei",
             "CFBundlePackageType": "APPL",
             "CFBundleVersion": "1.0.0",
@@ -241,7 +244,7 @@ private enum UpdaterSecurityCheck {
 
         let older = UpdateRelease(
             tag: "v1.0.15",
-            downloadURL: try url("https://github.com/cclank/tokei/releases/download/v1.0.15/Tokei.dmg"),
+            downloadURL: try url("https://github.com/kkklBJ/tokei/releases/download/v1.0.15/Tokei.dmg"),
             sha256: digest
         )
         let newer = UpdateRelease(

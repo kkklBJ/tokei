@@ -5,7 +5,7 @@ import Foundation
 final class ActivityReporter: NSObject, URLSessionTaskDelegate {
     nonisolated static let enabledKey = "shareBasicActivity"
     static let shared = ActivityReporter(defaultEnabled:
-        !(Bundle.main.object(forInfoDictionaryKey: "TokeiLocalBuild") as? Bool ?? false))
+        false)
     nonisolated static let endpoint = URL(string: "https://tokei-ops.lanshuagent.com/v1/heartbeat")!
 
     struct State: Codable {

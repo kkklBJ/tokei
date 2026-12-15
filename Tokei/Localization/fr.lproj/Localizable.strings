@@ -209,7 +209,7 @@
 "套餐积分" = "Crédits du forfait";
 "子agent" = "Sous-agents";
 "字体大小" = "Taille de police";
-"安装 Tokei.app 后选择同一个数据仓库" = "Après avoir installé Tokei.app, sélectionnez le même dépôt de données";
+"安装 Jack's Tokei.app 后选择同一个数据仓库" = "Après avoir installé Jack's Tokei.app, sélectionnez le même dépôt de données";
 "完成" = "Terminé";
 "完整重置" = "Réinitialisation complète";
 "官方数据暂时不可用，Tokei 将自动重试" = "Données officielles temporairement indisponibles ; Tokei réessaiera automatiquement";
@@ -255,8 +255,8 @@
 "所有模型已匹配 ✓" = "Tous les modèles associés ✓";
 "所有订阅的额度重置时间都拿不到，定位不了周期" = "Impossible d'obtenir les heures de réinitialisation pour les abonnements, cycles introuvables";
 "打开设置" = "Ouvrir les Réglages";
-"找不到 Tokei.app，请将应用移到“应用程序”后重试" = "Tokei.app introuvable ; déplacez l'application dans « Applications » et réessayez";
-"找不到可注册的 Tokei.app，请将应用移到“应用程序”后重试" = "Aucun Tokei.app enregistrable trouvé ; déplacez l'application dans « Applications » et réessayez";
+"找不到 Jack's Tokei.app，请将应用移到“应用程序”后重试" = "Jack's Tokei.app introuvable ; déplacez l'application dans « Applications » et réessayez";
+"找不到可注册的 Jack's Tokei.app，请将应用移到“应用程序”后重试" = "Aucun Jack's Tokei.app enregistrable trouvé ; déplacez l'application dans « Applications » et réessayez";
 "按分钟聚合 · 剩余额度" = "Agrégation par minute · quota restant";
 "按天聚合 · 真实 token 消耗" = "Agrégation par jour · consommation réelle de tokens";
 "按模型 (%@)" = "Par modèle (%@)";

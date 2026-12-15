@@ -18,6 +18,11 @@ private final class ProbeEvent: NSEvent {
     override var hasPreciseScrollingDeltas: Bool { true }
     override var phase: NSEvent.Phase { .changed }
 }
+// An unconsumed synthetic wheel event has no backing CGEvent. Check the
+// outside-plot return value directly instead of forwarding it to AppKit.
+private extension QuotaInputRegion.Region {
+    func consumesProbe(_ event: NSEvent) -> Bool { handle(event) }
+}
 private enum InputCheck {
     @MainActor static func run() {
         let app = NSApplication.shared
@@ -101,7 +106,7 @@ private enum InputCheck {
         probe.dy = 0
         let inside = probe.pos
         probe.pos = host.convert(CGPoint(x: 320, y: host.isFlipped ? 300 : 100), to: nil)
-        app.sendEvent(probe); settle()
+        precondition(!region.consumesProbe(probe))
         precondition(current == fixed)
         probe.pos = inside
         probe.kind = .leftMouseDown

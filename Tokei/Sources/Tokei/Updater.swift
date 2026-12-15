@@ -16,14 +16,13 @@ final class Updater: NSObject, ObservableObject, URLSessionDownloadDelegate {
         }
     }
 
-    static let releaseTag = "v1.0.50"
+    static let releaseTag = "v1.0.0"
     static let isLocalBuild = Bundle.main.object(forInfoDictionaryKey: "TokeiLocalBuild") as? Bool ?? false
     static let automaticCheckInterval: TimeInterval = 6 * 3600
     @Published var state: State = .idle
 
     private let apiURLs = [
-        URL(string: "https://dl.lanshuagent.com/tokei/latest.json")!,
-        URL(string: "https://api.github.com/repos/cclank/tokei/releases/latest")!,
+        URL(string: "https://api.github.com/repos/kkklBJ/tokei/releases/latest")!,
     ]
     private var downloadTask: URLSessionDownloadTask?
     private var expectedSHA256: String?
@@ -113,6 +112,12 @@ final class Updater: NSObject, ObservableObject, URLSessionDownloadDelegate {
 
     func performUpdate() {
         guard !Self.isLocalBuild || lastCheckUserInitiated else { return }
+        let app = Bundle.main.bundleURL
+        guard !app.path.hasPrefix("/Volumes/"), !app.path.contains("/AppTranslocation/"),
+              FileManager.default.isWritableFile(atPath: app.deletingLastPathComponent().path) else {
+            state = .failed(L("请先将应用移至可写的应用程序目录"))
+            return
+        }
         guard case .available(_, let url, let sha256) = state,
               UpdateSecurity.isAllowedDownloadSourceURL(url) else {
             state = .failed(L("更新地址不受信任"))

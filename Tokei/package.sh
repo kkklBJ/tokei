@@ -49,8 +49,8 @@ fi
 BUILD_NUMBER="$VERSION"
 if [[ "$LOCAL_BUILD" == true ]]; then
     BUILD_NUMBER="$BUILD_DATE"
-    BUILD_DATE="$BUILD_DATE $(date '+%H:%M')"
 fi
+BUILD_DATE="$BUILD_DATE $(date '+%H:%M')"
 
 # 通用二进制：Apple 芯片和 Intel 各编一份再用 lipo 合成（issue #13）。
 # 不走 `--arch arm64 --arch x86_64`：那条路要完整 Xcode 的 xcbuild，
@@ -66,7 +66,7 @@ for arch in $ARCHS; do
     swift build -c release --arch "$arch" --jobs "$BUILD_JOBS"
 done
 
-APP="Tokei.app"
+APP="Jack's Tokei.app"
 PROJ_DIR="$(dirname "$(pwd)")"
 
 rm -rf "$APP"
@@ -100,15 +100,17 @@ for lproj in Localization/*.lproj; do
     [ -d "$lproj" ] && cp -R "$lproj" "$APP/Contents/Resources/"
 done
 
+cp "$PROJ_DIR/LICENSE" "$PROJ_DIR/LICENSE-ZSTD" "$APP/Contents/Resources/"
+
 # Info.plist
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>Tokei</string>
-    <key>CFBundleDisplayName</key><string>Tokei</string>
-    <key>CFBundleIdentifier</key><string>com.tokei.app</string>
+    <key>CFBundleName</key><string>Jack's Tokei</string>
+    <key>CFBundleDisplayName</key><string>Jack's Tokei</string>
+    <key>CFBundleIdentifier</key><string>com.kkklbj.jackstokei</string>
     <key>CFBundleVersion</key><string>${BUILD_NUMBER}</string>
     <key>CFBundleShortVersionString</key><string>${VERSION}</string>
     <key>TokeiBuildDate</key><string>${BUILD_DATE}</string>
@@ -158,117 +160,12 @@ codesign --verify --deep --strict "$APP"
 xattr -cr "$APP" 2>/dev/null || true
 echo "Built: $(pwd)/$APP"
 
-# 打包 DMG（含自定义背景 + 图标布局）
-if command -v hdiutil &>/dev/null; then
-    DMG="Tokei.dmg"
-    rm -f "$DMG"
-
-    # 生成背景图
-    BG_IMG="dmg_background.png"
-    if [ ! -f "$BG_IMG" ] && command -v python3 &>/dev/null; then
-        python3 dmg_bg.py 2>/dev/null || true
-    fi
-
-    TMP_DMG="/tmp/tokei_rw_$$.dmg"
-    MOUNT_DIR="/tmp/tokei_mount_$$"
-
-    # 创建可读写 DMG
-    mkdir -p "$MOUNT_DIR"
-    cp -R "$APP" "$MOUNT_DIR/"
-    ln -s /Applications "$MOUNT_DIR/Applications"
-
-    # 安装说明（可复制的 xattr 命令）
-    cat > "$MOUNT_DIR/安装说明.txt" <<'INSTALL'
-Tokei 安装说明
-==============
-
-1. 将 Tokei.app 拖入 Applications 文件夹
-
-2. 首次打开如被 macOS 拦截，请在终端运行:
-
-   sudo xattr -rd com.apple.quarantine /Applications/Tokei.app
-
-3. 重新打开 Tokei.app 即可
-
-更多信息: https://tokei.lanshuagent.com
-INSTALL
-
-    # 复制背景图到隐藏目录
-    if [ -f "$BG_IMG" ]; then
-        mkdir -p "$MOUNT_DIR/.background"
-        cp "$BG_IMG" "$MOUNT_DIR/.background/bg.png"
-    fi
-
-    hdiutil create -volname "Tokei" -srcfolder "$MOUNT_DIR" -ov -format UDRW "$TMP_DMG" 2>/dev/null
-    rm -rf "$MOUNT_DIR"
-
-    # 挂载并用 AppleScript 设置窗口样式
-    ATTACH_OUTPUT="$(hdiutil attach -readwrite -noverify "$TMP_DMG")"
-    DEVICE="$(echo "$ATTACH_OUTPUT" | awk '/^\/dev\/disk/ {print $1; exit}')"
-    VOLUME_PATH="$(echo "$ATTACH_OUTPUT" | sed -n 's|^.*\(/Volumes/.*\)$|\1|p' | head -n 1)"
-    if [ -z "$DEVICE" ]; then
-        echo "无法识别已挂载 DMG 的设备" >&2
-        exit 1
-    fi
-    sleep 1
-
-    # 新版 hdiutil 可能只附加设备而不返回 /Volumes 挂载点；窗口装饰是可选项。
-    if [ -n "$VOLUME_PATH" ] && [ -d "$VOLUME_PATH" ]; then
-        [ -d "$VOLUME_PATH/.background" ] \
-            && SetFile -a V "$VOLUME_PATH/.background" 2>/dev/null || true
-        [ -d "$VOLUME_PATH/.fseventsd" ] \
-            && SetFile -a V "$VOLUME_PATH/.fseventsd" 2>/dev/null || true
-    fi
-
-    if [ "${TOKEI_SKIP_DMG_STYLE:-0}" != 1 ] && [ -n "$VOLUME_PATH" ] && [ -f "$VOLUME_PATH/.background/bg.png" ]; then
-        osascript <<'APPLE' || true
-tell application "Finder"
-    tell disk "Tokei"
-        open
-        set current view of container window to icon view
-        set toolbar visible of container window to false
-        set statusbar visible of container window to false
-        set bounds of container window to {200, 120, 860, 520}
-        set theViewOptions to icon view options of container window
-        set arrangement of theViewOptions to not arranged
-        set icon size of theViewOptions to 80
-        set background picture of theViewOptions to file ".background:bg.png"
-        set position of item "Tokei.app" of container window to {150, 175}
-        set position of item "Applications" of container window to {510, 175}
-        set position of item "安装说明.txt" of container window to {150, 310}
-        close
-        open
-        delay 1
-        close
-    end tell
-end tell
-APPLE
-    fi
-
-    sync
-    if command -v diskutil &>/dev/null; then
-        EJECT_COMMAND=(diskutil eject "$DEVICE")
-    else
-        EJECT_COMMAND=(hdiutil detach "$DEVICE")
-    fi
-    EJECTED=0
-    for _attempt in 1 2 3 4 5; do
-        sleep 1
-        if "${EJECT_COMMAND[@]}" >/dev/null 2>&1; then
-            EJECTED=1
-            break
-        fi
-    done
-    if [ "$EJECTED" -ne 1 ]; then
-        hdiutil detach -force "$DEVICE" 2>/dev/null
-    fi
-    sleep 1
-
-    # 转为压缩只读 DMG
-    hdiutil convert "$TMP_DMG" -format UDZO -o "$DMG" 2>/dev/null
-    rm -f "$TMP_DMG"
-    echo "DMG: $(pwd)/$DMG"
-
-    /bin/bash generate_update_metadata.sh "$VERSION" "$DMG" latest.json
-    echo "Update metadata: $(pwd)/latest.json"
-fi
+DMG="Jacks-Tokei.dmg"
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+ditto "$APP" "$STAGE/$APP"
+ln -s /Applications "$STAGE/Applications"
+cp "$PROJ_DIR/INSTALL.md" "$STAGE/"
+hdiutil create -volname "Jack's Tokei" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+hdiutil verify "$DMG"
+shasum -a 256 "$DMG" > "$DMG.sha256"

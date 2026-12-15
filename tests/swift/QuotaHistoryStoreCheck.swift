@@ -15,6 +15,20 @@ struct QuotaHistoryStoreCheck {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let base = Date(timeIntervalSince1970: 1_800_000_000)
+        let samples = (0...60).map { i in
+            QuotaHistoryPoint(timestamp: 1_800_000_000 + i * 60, codexWeekRemaining: i == 60 ? 88 : 89)
+        } + [QuotaHistoryPoint(timestamp: 1_800_003_660, codexWeekRemaining: 100),
+             QuotaHistoryPoint(timestamp: 1_800_005_000, codexWeekRemaining: 98)]
+        let chart = QuotaHistoryProjection(points: samples, tool: .codex)
+        let trend = chart.trendLine(duration: 86400)
+        try expect(chart.trendLine(duration: 3600).map(\.id) == chart.lineData.map(\.id), "hour keeps exact steps")
+        try expect(trend[1].timestamp < chart.lineData[1].timestamp && trend[2].remaining == 88,
+                   "compress plateau only for a small decline")
+        try expect(trend[4].timestamp.timeIntervalSince(trend[3].timestamp) == 1 &&
+                   trend[4].segment != trend[5].segment, "sharp reset and separate gap")
+        try expect(chart.hoverSamples.count == samples.count &&
+                   chart.hoverSamples[59].rows.first?.remaining == 89, "hover keeps measured values")
+
         let store = QuotaHistoryStore(fileURL: fileURL)
         store.record(
             QuotaCapture(

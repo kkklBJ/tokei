@@ -265,7 +265,7 @@
 "套餐积分" = "Plan credits";
 "子agent" = "Subagents";
 "字体大小" = "Font size";
-"安装 Tokei.app 后选择同一个数据仓库" = "After installing Tokei.app, select the same data repo";
+"安装 Jack's Tokei.app 后选择同一个数据仓库" = "After installing Jack's Tokei.app, select the same data repo";
 "完成" = "Done";
 "完整重置" = "Full reset";
 "官方数据暂时不可用，Tokei 将自动重试" = "Official data temporarily unavailable; Tokei will retry automatically";
@@ -316,8 +316,8 @@
 "所有模型已匹配 ✓" = "All models matched ✓";
 "所有订阅的额度重置时间都拿不到，定位不了周期" = "Cannot get reset times for any subscription, so cycles cannot be located";
 "打开设置" = "Open Settings";
-"找不到 Tokei.app，请将应用移到“应用程序”后重试" = "Tokei.app not found; move the app to “Applications” and retry";
-"找不到可注册的 Tokei.app，请将应用移到“应用程序”后重试" = "No registrable Tokei.app found; move the app to “Applications” and retry";
+"找不到 Jack's Tokei.app，请将应用移到“应用程序”后重试" = "Jack's Tokei.app not found; move the app to “Applications” and retry";
+"找不到可注册的 Jack's Tokei.app，请将应用移到“应用程序”后重试" = "No registrable Jack's Tokei.app found; move the app to “Applications” and retry";
 "按分钟聚合 · 剩余额度" = "Per-minute aggregation · remaining quota";
 "按天聚合 · 真实 token 消耗" = "Per-day aggregation · actual token usage";
 "按模型 (%@)" = "By model (%@)";
@@ -757,3 +757,5 @@
 
 "含 %@ 精选修复" = "Selected fixes from %@";
 "本地修订 %@" = "Local build %@";
+"平滑趋势 · 悬停看实测" = "Trend · hover for readings";
+"请先将应用移至可写的应用程序目录" = "Move the app to a writable Applications folder first";

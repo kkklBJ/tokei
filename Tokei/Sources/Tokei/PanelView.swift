@@ -115,7 +115,7 @@ struct PanelView: View {
     @AppStorage("doubaoWorkQuotaEnabled") private var doubaoWorkQuotaEnabled = false
     /// 默认关闭：仅在 Desktop 缓存不可用时复用 Claude Code CLI 登录态查询官方额度。
     @AppStorage("claudeCLIQuotaEnabled") private var claudeCLIQuotaEnabled = false
-    @AppStorage(ActivityReporter.enabledKey) private var activityStatisticsEnabled = !Updater.isLocalBuild
+    @AppStorage(ActivityReporter.enabledKey) private var activityStatisticsEnabled = false
     /// 菜单栏额度来源（与显示卡片独立），每项是一个具体窗口。
     /// 只有历史上就默认开的 Claude 5h 与 Codex 周保持默认开，其余窗口默认关，避免抢占状态栏。
     @AppStorage(MenuBarQuotaSource.claude5h.defaultsKey) private var menuBarQuotaClaude5h = true
@@ -367,7 +367,7 @@ struct PanelView: View {
                             }
                         }
                     VStack(alignment: .leading, spacing: 0) {
-                        Text("Tokei")
+                        Text("Jack's Tokei")
                             .font(.system(size: Theme.fontSize(15), weight: .bold, design: .rounded))
                             .tracking(0.5)
                             .lineLimit(1)
@@ -4160,7 +4160,7 @@ struct PanelView: View {
                             copyBlock(L("读取 %@ 并帮我创建 Tokei 私有数据仓库,配置多设备同步", Self.skillPath))
                         } else if hasRemote {
                             Text(L("另一台 Mac")).font(.system(size: Theme.fontSize(9), weight: .medium)).foregroundStyle(Theme.tSecondary)
-                            Text(L("安装 Tokei.app 后选择同一个数据仓库"))
+                            Text(L("安装 Jack's Tokei.app 后选择同一个数据仓库"))
                                 .font(.system(size: Theme.fontSize(8.5))).foregroundStyle(Theme.tTertiary)
                                 .fixedSize(horizontal: false, vertical: true)
                             Rectangle().fill(Color.primary.opacity(0.04)).frame(height: 1)
@@ -4247,7 +4247,7 @@ struct PanelView: View {
             }
             Spacer()
             Button {
-                NSWorkspace.shared.open(URL(string: "https://github.com/cclank/tokei")!)
+                NSWorkspace.shared.open(URL(string: "https://github.com/kkklBJ/tokei")!)
             } label: {
                 GitHubIcon(size: 13)
                     .foregroundStyle(Theme.tTertiary)
@@ -4605,7 +4605,7 @@ struct PanelView: View {
     }
 
     static var displayVersion: String {
-        guard Updater.isLocalBuild else { return Updater.releaseTag }
+        guard Updater.isLocalBuild else { return "Jack's Tokei " + Updater.releaseTag }
         return Updater.releaseTag + "+ · " + L("含 %@ 精选修复", "v1.0.60")
     }
 
@@ -4614,7 +4614,7 @@ struct PanelView: View {
     }
 
     static var skillPath: String {
-        return "https://raw.githubusercontent.com/cclank/tokei/main/skills/tokei-setup.md"
+        return "https://raw.githubusercontent.com/kkklBJ/tokei/\(Updater.releaseTag)/skills/tokei-setup.md"
     }
 
     static func gitRemoteUrl(_ dir: String) -> String {
@@ -4649,7 +4649,7 @@ struct PanelView: View {
             -c core.fsmonitor=false \
             clone \(quotedRemote) ~/.tokei/sync
         fi
-        curl -fsSL https://dl.lanshuagent.com/tokei/usage.30s.py -o ~/.tokei/usage.30s.py
+        curl -fsSL https://raw.githubusercontent.com/kkklBJ/tokei/\(Updater.releaseTag)/usage.30s.py -o ~/.tokei/usage.30s.py
         cat > ~/.tokei/config.json <<JSON
         {"sync_dir":"~/.tokei/sync","device_id":"$(hostname -s)","auto_sync":true,"sync_interval":30}
         JSON
