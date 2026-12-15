@@ -10,6 +10,13 @@ class UniversalBuildTests(unittest.TestCase):
     def setUp(self):
         self.script = (ROOT / "Tokei" / "package.sh").read_text(encoding="utf-8")
 
+    def test_release_assets_are_only_dmg_and_update_metadata(self):
+        workflow = (ROOT / ".github/workflows/jacks-tokei.yml").read_text()
+        self.assertNotIn("$DMG.sha256", self.script)
+        self.assertNotIn(".dmg.sha256", workflow)
+        self.assertNotIn(".dmg*", workflow)
+        self.assertIn('gh release create "$GITHUB_REF_NAME" Jacks-Tokei.dmg latest.json', workflow)
+
     def test_both_architectures_are_built_by_default(self):
         default = re.search(r'ARCHS="\$\{TOKEI_ARCHS:-([^}]*)\}"', self.script)
         self.assertIsNotNone(default)

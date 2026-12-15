@@ -168,5 +168,4 @@ ln -s /Applications "$STAGE/Applications"
 cp "$PROJ_DIR/INSTALL.md" "$STAGE/"
 hdiutil create -volname "Jack's Tokei" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
 hdiutil verify "$DMG"
-shasum -a 256 "$DMG" > "$DMG.sha256"
 bash generate_update_metadata.sh "$VERSION" "$DMG" latest.json

@@ -3,6 +3,8 @@ import importlib.util
 import json
 import tempfile
 import unittest
+from unittest import mock
+import shutil
 from pathlib import Path
 
 
@@ -13,6 +15,26 @@ SPEC.loader.exec_module(REPLAY)
 
 
 class ReplaySourceIdentityTests(unittest.TestCase):
+    def test_snapshot_from_another_home_is_relocated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = root / "source-user"
+            snapshot = root / "snapshot"
+            state = snapshot / "state"
+            (state / "cache").mkdir(parents=True)
+            (state / "ledger.json").write_text("{}")
+            (state / "config.json").write_text(json.dumps({"path": str(original / "logs")}))
+            (state / "cache/scan_cache.json").write_text(json.dumps({
+                "deepseek_harness": {str(original / ".tokei/sample"): {}}
+            }))
+            (snapshot / "source-manifest.json").write_text('{"sources":[],"captured_epoch":1}')
+            with mock.patch.object(REPLAY, "clone", shutil.copytree):
+                home, _ = REPLAY.prepare(snapshot, root / "case", "A", original)
+            config = json.loads((home / ".tokei/config.json").read_text())
+            cache = json.loads((home / ".tokei/cache/scan_cache.json").read_text())
+            self.assertEqual(config["path"], str(home / "logs"))
+            self.assertEqual(cache["deepseek_harness"], {str(home / ".tokei/sample"): {}})
+
     def test_relocated_path_keeps_logical_source_and_values(self):
         old, new = '/original/no-session-id.jsonl', '/isolated/no-session-id.jsonl'
         digest = lambda value: hashlib.sha256(value.encode()).hexdigest()

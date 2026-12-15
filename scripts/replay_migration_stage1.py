@@ -85,7 +85,8 @@ def remap_ledger_source_paths(state, paths):
     return changed
 
 
-def prepare(snapshot, case, group):
+def prepare(snapshot, case, group, source_home=None):
+    source_home = source_home or Path.home()
     home = case/'user'
     home.mkdir(parents=True)
     clone(snapshot/'state', home/'.tokei')
@@ -137,7 +138,7 @@ def prepare(snapshot, case, group):
         extra = json.loads(extra_path.read_text())
         extra_map = {}
         for item in extra['sources']:
-            target = home/Path(item['original']).relative_to(Path.home())
+            target = home/Path(item['original']).relative_to(source_home)
             clone(snapshot/item['snapshot'], target)
             os.utime(target, ns=(item['mtime_ns'],item['mtime_ns']))
             extra_map[item['original']] = str(target)
@@ -151,9 +152,9 @@ def prepare(snapshot, case, group):
         for tool in list(cache):
             if tool not in ('codex','deepseek_harness'):
                 cache[tool] = remap(cache[tool])
-    old_dsh = str(Path.home() / '.tokei') + '/'
+    old_dsh = str(source_home / '.tokei') + '/'
     cache['deepseek_harness'] = {
-        str(state/p.split(old_dsh, 1)[1]) if old_dsh in p else p: entry
+        str(state/p.split(old_dsh, 1)[1]) if p.startswith(old_dsh) else p: entry
         for p, entry in cache.get('deepseek_harness', {}).items()}
     relocated = remap_ledger_source_paths(state, all_paths)
     print(json.dumps({'relocated_path_source_identities': relocated}), flush=True)
@@ -168,8 +169,8 @@ def prepare(snapshot, case, group):
         if isinstance(value, str):
             if value == '~': return str(home)
             if value.startswith('~/'): return str(home/value[2:])
-            if value.startswith(str(Path.home()) + '/'):
-                return str(home/Path(value).relative_to(Path.home()))
+            if value.startswith(str(source_home) + '/'):
+                return str(home/Path(value).relative_to(source_home))
         return value
     config = isolated_settings(config)
     config['auto_pricing_enabled'] = False
@@ -259,15 +260,21 @@ def main():
     parser.add_argument('--group',choices=('A','B'),required=True)
     parser.add_argument('--run-id',default='')
     parser.add_argument('--snapshot',type=Path)
+    parser.add_argument('--source-home', type=Path, default=Path.home(),
+                        help='Original home directory if the snapshot came from another account')
     parser.add_argument('--candidate-script',type=Path)
     args=parser.parse_args();root=args.root.resolve()
+    source_home = args.source_home
+    if not source_home.is_absolute() or source_home == Path('/') or '..' in source_home.parts:
+        parser.error('--source-home must be an absolute home directory')
+    private_homes = {Path.home().resolve(), source_home.resolve()}
     snapshot=(args.snapshot or root/'backup/snapshot-T').resolve()
     candidate_script=(args.candidate_script or root/'worktree/usage.30s.py').resolve()
     candidate_sha=hashlib.sha256(candidate_script.read_bytes()).hexdigest()
     experiment=root/'experiments'/args.run_id/args.group
     if experiment.exists():raise RuntimeError('Experiment already exists; preserve prior evidence and choose a new root')
-    old_home,captured=prepare(snapshot,experiment/'old',args.group)
-    new_home,_=prepare(snapshot,experiment/'candidate',args.group)
+    old_home,captured=prepare(snapshot,experiment/'old',args.group,source_home)
+    new_home,_=prepare(snapshot,experiment/'candidate',args.group,source_home)
     old=load_usage(root/'baseline-source/usage.30s.py',old_home,captured)
     old_cache=old._load_scan_cache()
     mapping=freeze_prices(old,new_home,old_cache)
@@ -287,13 +294,13 @@ def main():
             if any(c in mode for c in 'wax+') or flags & (os.O_WRONLY|os.O_RDWR|os.O_CREAT|os.O_TRUNC):paths=[values[0]]
             else:
                 p=Path(os.fsdecode(values[0])).resolve()
-                if (p.is_relative_to(Path.home())
+                if (any(p.is_relative_to(base) for base in private_homes)
                         and not any(p.is_relative_to(a) for a in allowed+code_dirs)):
                     escaped_reads.append(hashlib.sha256(str(p).encode()).hexdigest())
                     raise RuntimeError('Read escaped frozen inputs')
         elif event=='os.scandir' and isinstance(values[0],(str,bytes,os.PathLike)):
             p=Path(os.fsdecode(values[0])).resolve()
-            if (p.is_relative_to(Path.home())
+            if (any(p.is_relative_to(base) for base in private_homes)
                     and not any(p.is_relative_to(a) for a in allowed+code_dirs)):
                 escaped_reads.append(hashlib.sha256(str(p).encode()).hexdigest())
                 raise RuntimeError('Directory read escaped frozen inputs')

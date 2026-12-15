@@ -1,25 +1,52 @@
-# Jack's Tokei
+<div align="center">
+  <img src="windows/src-tauri/icons/128x128.png" width="84" alt="">
+  <h1>Jack's Tokei</h1>
+  <p>在 Mac 菜单栏里看 AI 用量、生成速度和剩余额度。</p>
+  <p><strong><a href="https://github.com/kkklBJ/tokei/releases/latest/download/Jacks-Tokei.dmg">下载 macOS 通用版 ↓</a></strong>　·　<a href="INSTALL.md">安装与更新</a>　·　<a href="https://github.com/kkklBJ/tokei/releases">版本记录</a></p>
+  <p>macOS 13 或更高版本　·　Apple Silicon 和 Intel　·　需要 Python 3</p>
+</div>
 
-在 Mac 菜单栏查看 AI 工具用量。基于 [cclank/tokei](https://github.com/cclank/tokei) v1.0.50，移植了 v1.0.60 的部分修复，独立维护 macOS 版本。
+## 为什么做这个版本
 
-**[下载最新通用 DMG](https://github.com/kkklBJ/tokei/releases/latest/download/Jacks-Tokei.dmg)** · [安装说明](INSTALL.md) · [更新记录和 SHA-256](https://github.com/kkklBJ/tokei/releases)
+一天里用过几个模型，想知道哪个响应更快、今天花了多少 Token、这周的额度大概能用多少 Token，往往得在几个页面之间来回切换。
 
-## 日常使用
+Jack's Tokei 基于 [Tokei（知度）](https://github.com/cclank/tokei)，把这些日常会一起看的数据放进了**今日概览**。点开菜单栏就能看到各工具的用量，想追查某次下降或比较不同模型，再点进图表。
 
-- 今日概览按工具显示 Token、费用、速度和首 Token 等待时间。仅提供部分指标的工具会标明统计范围。金额按 API 价估算，与订阅实付不同。
-- Codex、Claude Code 和采用周额度的 Grok 可在今日概览查看用满额度的预计 Token 总量。已用比例达到 3% 且有同一周期的有效读数和用量时显示，用本周期 Token 除以已用比例。模型和缓存命中率变化都会影响估算。
-- 分模型查看生成速度和首 Token 等待时间中位数。数据来自本机日志。
-- 额度轨迹支持指针缩放、平移与最多 30 天历史。小幅下降显示平滑趋势，悬停查看原始读数，1 小时视图显示精确阶梯。虚线表示采样空档。
-- 关闭弹窗后暂停额外图表刷新。菜单栏仍会采集数据。
+## 快速开始
 
-## 安装和升级
+1. [下载 DMG](https://github.com/kkklBJ/tokei/releases/latest/download/Jacks-Tokei.dmg)，将 **Jack's Tokei.app** 拖入「应用程序」。如果在用原版，请先退出并关闭它的开机启动，两版共用 `~/.tokei`。
+2. 从「应用程序」打开，点击菜单栏图标，选择「今日」。应用从支持的工具读取本机使用记录。只有会话数或额度的工具会标明统计范围。
+3. 想查某一天的消耗，点「每日 Token」。想看某次任务前后的余量，点「周额度剩余」。需要查询账号额度时，在「设置 → 隐私与额度」查看对应工具的选项。
 
-macOS 13+，需要 Python 3。首次请下载 DMG，把应用拖入 Applications。当前安装包使用临时签名，未公证。与原版共享本地数据目录，初次切换请先退出旧应用，避免两个版本同时写入。旧版无法自动切换到本发行渠道。
+安装包使用临时签名，未经 Apple 公证。首次打开受阻或从原版切换，请看[安装指南](INSTALL.md)。
 
-启动和运行期间每 6 小时从本仓库检查版本。点击升级后应用校验下载来源、SHA-256、包标识和签名，再替换并重启。GitHub 不可用时请手动更新。基础活跃统计默认关闭，价格和已开启的额度查询可能联网。
+## 怎么读看板
 
-## 维护
+| 想了解什么 | 在哪里看 |
+| --- | --- |
+| 今天用了多少，折合多少钱？ | **今日概览**按工具列出 Token 总量、输入、缓存读、输出和等值 API 金额。金额按 API 价格估算，订阅实付以账单为准。 |
+| 是首字等得久，还是输出慢？ | **生成速度**按模型对照本机近一小时和今日均速。TTFT 中位数表示等到首个 Token 的典型耗时。样本取决于工具日志。 |
+| 额度什么时候降得最快？ | **额度轨迹**支持在指针处双指缩放、横滑平移，最多回看 30 天。悬停查看实测值，切到 1 小时看原始阶梯。虚线表示采样空档。 |
+| 这一周大概能用多少 Token？ | **周额度预估**显示本周期用满时的预计总量。点开可查看本周期已用量和历史周期。 |
 
-Jack's Tokei 在 `main` 上维护和发布。旧版代码保存在 [archive/legacy-main](https://github.com/kkklBJ/tokei/tree/archive/legacy-main)。运行 `bash Tokei/package.sh` 构建通用 DMG。发布前修改 Updater.swift 中的 releaseTag，在 `main` 的发布提交上创建并推送相同的 vX.Y.Z 标签后由 GitHub Actions 测试、构建并发布。手动运行工作流只生成测试包。
+例如，本周期已用 **6000 万 Token**，消耗了 **5%** 的周额度，推算整周期约为 **12 亿 Token**。这个数包含已经用掉的 6000 万。换模型或缓存命中率变化，预估也会变。
 
-感谢原作者 cclank 及所有贡献者。[MIT 许可](LICENSE) · [Zstandard 许可](LICENSE-ZSTD) · [上游项目说明](UPSTREAM.md)
+Codex、Claude Code 和采用周额度的 Grok 支持这项预估。已用比例达到 **3%**，且有效额度读数与用量属于同一周期时才显示。
+
+## 和原版有什么区别
+
+这个 macOS 版本从上游 [v1.0.50](https://github.com/cclank/tokei/tree/v1.0.50) 分出，选取了 [v1.0.60](https://github.com/cclank/tokei/tree/efce938073467f3fec10393ed31e7327fd25ae12) 的部分修复。相对分出时的版本，主要变化有三处。
+
+- **少切页面**。有 Token 数据的工具共用今日概览布局。Codex 还把分模型速度、额度走势和每日用量放在同一张卡片上。
+- **更容易回看历史**。额度图可以连续缩放和平移。小幅下降画成平滑趋势，保留重置跳变和采样缺口，统计仍使用原始读数。
+- **减少后台工作**。收起弹窗后暂停额外的图表刷新，菜单栏继续采集用量。
+
+Jack's Tokei 从本仓库检查更新。原版用户首次切换需要手动安装。需要 Windows 版或想了解上游最新功能，请访问[原项目](https://github.com/cclank/tokei)。
+
+## 数据与隐私
+
+账本和配置保存在本机的 `~/.tokei`。检查更新、[自动核价](docs/automatic-pricing.md)及已开启的额度查询可能联网。[应用活跃统计](docs/activity-statistics.md)默认关闭，升级时保留已有选择。
+
+[速度统计口径](docs/output-speed.md) · [开发与维护](DEVELOPMENT.md) · [反馈问题](https://github.com/kkklBJ/tokei/issues)
+
+感谢 [cclank](https://github.com/cclank) 和 Tokei 的所有贡献者。项目采用 [MIT 许可](LICENSE)，另见 [Zstandard 许可](LICENSE-ZSTD)。

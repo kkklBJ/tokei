@@ -26,7 +26,7 @@ jobs:
         with:
           name: macOS
           path: |
-            Tokei/Jacks-Tokei.dmg*
+            Tokei/Jacks-Tokei.dmg
             Tokei/latest.json
           if-no-files-found: error
   publish:
@@ -43,7 +43,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum -c Jacks-Tokei.dmg.sha256
-          gh release create "$GITHUB_REF_NAME" Jacks-Tokei.dmg Jacks-Tokei.dmg.sha256 latest.json \
+          digest=$(sha256sum Jacks-Tokei.dmg | cut -d ' ' -f1)
+          jq -e --arg tag "$GITHUB_REF_NAME" --arg digest "$digest" \
+            '.tag_name == $tag and .sha256 == $digest' latest.json >/dev/null
+          gh release create "$GITHUB_REF_NAME" Jacks-Tokei.dmg latest.json \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Jack's Tokei $GITHUB_REF_NAME" \
             --notes "macOS 13+ · Apple Silicon + Intel · Python 3。使用临时签名，未公证。请先退出原版 Tokei。[安装说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/INSTALL.md)"

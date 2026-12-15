@@ -16,3 +16,6 @@ Tokei-feature/
 !windows/app-icon.png
 windows/src-tauri/python/
 Tokei/Jacks-Tokei.dmg.sha256
+
+# Private migration reports, snapshots and installation records
+/docs/local/
