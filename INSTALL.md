@@ -6,9 +6,13 @@
 
 ## 交给 Coding Agent 安装
 
-把下面这句话交给可以访问这台 Mac 终端的 Agent。只在远端容器运行的 Agent 无法安装到你的 Mac。若从安装包内阅读本文，请以 [在线指南](https://github.com/kkklBJ/tokei/blob/main/INSTALL.md) 为准。
+复制下方整段提示词，发给能操作这台 Mac 终端的 Agent。只在远端容器运行的 Agent 无法安装到你的 Mac。若从安装包内阅读本文，请以 [在线指南](https://github.com/kkklBJ/tokei/blob/main/INSTALL.md) 为准。
 
-> 请按 https://github.com/kkklBJ/tokei/blob/main/INSTALL.md 安装并启动 Jack's Tokei 最新正式版，确认正在运行，告诉我版本和安装位置。遇到系统审批或旧版冲突再找我。
+```text
+请按以下指南在这台 Mac 上安装并启动 Jack's Tokei 最新正式版。
+https://github.com/kkklBJ/tokei/blob/main/INSTALL.md
+如需我授权，请告诉我在哪里点击。完成后请确认进程正在运行，并告知版本和安装位置。
+```
 
 ### Agent 执行步骤
 
@@ -62,7 +66,16 @@
 
 ## 首次打开受阻
 
-当前安装包使用临时签名，未经 Apple 公证。若系统阻止首次打开，请确认安装包来自本项目的 GitHub 发布页。确认信任后，可在「系统设置 → 隐私与安全性」中选择「仍要打开」。公司设备请遵循 IT 管理要求。
+**授权在 Mac 的系统界面完成。** 本项目的安装脚本不需要 `sudo`。你无需手动输入终端命令，也不要把密码发给 Agent。
+
+如果菜单栏已经出现 Jack's Tokei 图标，就不需要额外授权。当前安装包使用临时签名，未经 Apple 公证。若系统提示无法验证开发者或无法检查 App 是否包含恶意软件，请先确认安装包来自[本项目的发布页](https://github.com/kkklBJ/tokei/releases/latest)，且你信任该来源。
+
+1. 如果弹窗有「打开」按钮，确认应用名称后点击「打开」。成功启动后直接跳到第 4 步。若系统阻止打开，先关闭提示。
+2. 点击屏幕左上角的 **苹果菜单 → 系统设置 → 隐私与安全性**，向下滚动到「安全性」，找到 Jack's Tokei 旁的 **「仍要打开」**。该按钮在尝试打开后约一小时内有效。超时可从「应用程序」再次双击应用。
+3. 如果系统要求验证身份，请在 **macOS 系统弹窗** 中输入自己的 Mac 登录密码，点击「好」。若再次出现确认提示，点击「打开」。
+4. 告诉 Agent「已确认，请继续检查」。Agent 重新运行安装命令，看到 `RUNNING` 后再报告启动成功。
+
+若系统明确提示应用已损坏、会损害电脑或包含恶意软件，请停止安装。公司设备若受管理策略限制，请联系 IT。详见 [Apple 的首次打开说明](https://support.apple.com/zh-cn/guide/mac-help/mh40616/mac)。
 
 ## 更新已安装的版本
 

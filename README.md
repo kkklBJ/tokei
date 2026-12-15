@@ -14,9 +14,15 @@ Jack's Tokei 基于 [Tokei（知度）](https://github.com/cclank/tokei)，把�
 
 ## 快速开始
 
-**交给 Coding Agent 安装** · 将下面这句话发给能操作本机终端的 Agent 即可。
+**交给 Coding Agent 安装** · 点击代码块右上角的复制按钮，将整段内容发给能操作本机终端的 Agent。
 
-> 请按 https://github.com/kkklBJ/tokei/blob/main/INSTALL.md 在这台 Mac 安装并启动 Jack's Tokei 最新正式版，确认进程正在运行。如果需要我处理系统授权，请告诉我具体步骤。
+```text
+请按以下指南在这台 Mac 上安装并启动 Jack's Tokei 最新正式版。
+https://github.com/kkklBJ/tokei/blob/main/INSTALL.md
+如需我授权，请告诉我在哪里点击。完成后请确认进程正在运行，并告知版本和安装位置。
+```
+
+首次启动若被 macOS 拦截，按[首次打开授权步骤](INSTALL.md#首次打开受阻)在系统设置中确认即可，无需在终端输入密码。
 
 桌面版安装入口是 [scripts/install_macos.py](scripts/install_macos.py)。根目录的 `install.sh` 仅用于部署远程采集器。
 
