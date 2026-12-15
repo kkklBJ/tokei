@@ -183,6 +183,7 @@ struct ClaudeRange: Codable {
     var cost: Double
     var models: [ClaudeModelStat] = []
     var sessions: Int = 0
+    var hourly: PerfStat? = nil
     var perf: PerfStat? = nil
 
     var tokens: Int { `in` + out + cr + cw }
@@ -238,6 +239,7 @@ struct CodexRange: Codable {
     var reason: Int
     var cost: Double
     var sessions: Int = 0
+    var combinedSessions: Int?
     var models: [TokenModelStat] = []
     var perf: PerfStat? = nil
 
@@ -266,6 +268,7 @@ struct CodexRange: Codable {
         reason = try c.decodeIfPresent(Int.self, forKey: .reason) ?? 0
         cost = try c.decodeIfPresent(Double.self, forKey: .cost) ?? 0
         sessions = try c.decodeIfPresent(Int.self, forKey: .sessions) ?? 0
+        combinedSessions = try c.decodeIfPresent(Int.self, forKey: .combinedSessions)
         models = try c.decodeIfPresent([TokenModelStat].self, forKey: .models) ?? []
         perf = try? c.decodeIfPresent(PerfStat.self, forKey: .perf)
     }
@@ -340,6 +343,25 @@ struct CodexStat: Codable {
     var plan: String?
     var reset_cards: CodexResetCards?
 
+    /// Keep the two source ranges separate for quota calculations and drill-down.
+    var todayOverview: CodexRange {
+        var total = ranges.today
+        guard let reserve = reserveRanges?.today, reserve.hasUsage else { return total }
+        total.in += reserve.in
+        total.cached += reserve.cached
+        total.out += reserve.out
+        total.reason += reserve.reason
+        total.cost += reserve.cost
+        let input = total.in + total.cached
+        total.hit = input > 0 ? 100 * Double(total.cached) / Double(input) : 0
+        // Old snapshots lack overlap information. Omit uncertain session counts.
+        total.sessions = total.combinedSessions ?? (total.sessions == 0 || reserve.sessions == 0
+            ? total.sessions + reserve.sessions : 0)
+        total.models += reserve.models
+        total.perf = PerfStat.merged(total.perf, reserve.perf)
+        return total
+    }
+
     var hasQuotaData: Bool {
         p5 != nil || pw != nil || reserveQuota != nil || (reset_cards?.count ?? 0) > 0
     }
@@ -396,6 +418,7 @@ struct GeminiRange: Codable {
     var cost: Double
     var models: [GeminiModelStat] = []
     var sessions: Int = 0
+    var hourly: PerfStat? = nil
     var perf: PerfStat? = nil
 
     var totalTokens: Int { self.in + out + cached + thoughts }
@@ -1096,6 +1119,17 @@ struct ProviderQuotaDetail: Codable {
     }
 }
 
+extension ProviderQuotaStat {
+    // Shared Gemini windows only. Argon and third-party models have separate limits.
+    func geminiWindow(_ cadence: String, now: Int) -> ProviderQuotaWindow? {
+        guard available, !stale, let updated, updated <= now, now - updated <= 360,
+              let window = windows.first(where: { $0.id == "antigravity-gemini-" + cadence }),
+              window.usage_known, let used = window.used_pct, (0...100).contains(used),
+              window.reset.map({ $0 > now }) ?? true else { return nil }
+        return window
+    }
+}
+
 struct ProviderQuotaStat: Codable {
     var available = false
     var plan: String?
@@ -1501,6 +1535,11 @@ struct Usage: Codable {
 }
 
 enum Fmt {
+    static func unitPrice(_ price: Double) -> String {
+        price.formatted(.number.locale(Locale(identifier: "en_US_POSIX"))
+            .grouping(.never).precision(.fractionLength(0...8)))
+    }
+
     static func credits(_ n: Double) -> String {
         if abs(n.rounded() - n) < 0.000_001 {
             return String(format: "%.0f", n)

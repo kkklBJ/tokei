@@ -2,7 +2,7 @@ import Charts
 import SwiftUI
 
 private extension QuotaHistoryTool {
-    var tint: Color { self == .claude ? Theme.claude : Theme.codex }
+    var tint: Color { self == .gemini ? Theme.gemini : (self == .claude ? Theme.claude : Theme.codex) }
 }
 
 private enum QuotaHistorySpan: Int, CaseIterable, Identifiable {
@@ -215,7 +215,7 @@ struct QuotaHistoryView: View {
     /// 每天用掉了周额度的多少个百分点（issue #85）。Codex 看周额度，Claude 看周 · 全部。
     @ViewBuilder
     private func dailyConsumptionSection(_ daily: [QuotaDailyConsumption]) -> some View {
-        let window = tool == .codex ? tool.windowNames[0] : tool.windowNames[1]
+        let window = tool.weeklyWindow
         let rows = Array(daily.filter { $0.window == window }.prefix(7))
         if !rows.isEmpty {
             QuotaDailyConsumptionView(rows: rows, tint: seriesColor(for: window))
@@ -637,7 +637,7 @@ struct QuotaHistoryView: View {
                         Button { tool = option } label: {
                             Text(option.rawValue).font(.system(size: Theme.fontSize(10.5), weight: .medium))
                                 .foregroundStyle(tool == option ? Theme.tPrimary : Theme.tSecondary)
-                                .padding(.horizontal, 10).frame(height: 23)
+                                .padding(.horizontal, 6).frame(height: 23)
                                 .background(tool == option ? tool.tint.opacity(0.26) : .clear, in: RoundedRectangle(cornerRadius: 6))
                                 .contentShape(Rectangle())
                         }.buttonStyle(.plain)
@@ -650,7 +650,7 @@ struct QuotaHistoryView: View {
                     Button { select(preset) } label: {
                         Text(preset.label).font(.system(size: Theme.fontSize(10.5), weight: .semibold))
                             .foregroundStyle(active ? Theme.tPrimary : Theme.tSecondary)
-                            .frame(width: 38, height: 23)
+                            .frame(width: 33, height: 23)
                             .background(active ? tool.tint.opacity(0.26) : .clear, in: RoundedRectangle(cornerRadius: 6))
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain)
@@ -660,10 +660,11 @@ struct QuotaHistoryView: View {
     }
 
     private func summary(_ projection: QuotaHistoryProjection) -> some View {
-        let reading = tool == .codex ? projection.points.last?.codexReadingAt : projection.points.last?.claudeReadingAt
-        let stale = reading.map { clock.timeIntervalSince1970 - Double($0) > 360 } ?? true
         return HStack(spacing: 13) {
             ForEach(projection.windowNames, id: \.self) { window in
+                let stale = projection.latestReadingAt[window].map {
+                    clock.timeIntervalSince1970 - Double($0) > 360
+                } ?? true
                 quotaSummary(
                     title: (viewport.end != nil ? L("区间末") + " · " : stale ? L("上次读数") + " · " : "") + summaryTitle(for: window),
                     value: projection.latestValues[window],
@@ -705,7 +706,7 @@ struct QuotaHistoryView: View {
             case let .available(perHour, consumed, start, end):
                 Text(L("%@ 个百分点/小时", String(format: "%.1f", perHour)))
                     .font(.system(size: Theme.fontSize(12), weight: .semibold, design: .monospaced))
-                    .foregroundStyle(seriesColor(for: tool == .codex ? "周" : "周 · 全部")) // l10n-ignore
+                    .foregroundStyle(seriesColor(for: tool.weeklyWindow)) // l10n-ignore
                     .help(L("%@ → %@；按有效读数间的实际时长计算，包含空闲时间。", start.formatted(.dateTime.month().day().hour().minute()), end.formatted(.dateTime.month().day().hour().minute())))
                 Text(L("累计消耗 %@ 个百分点", String(format: "%.1f", consumed)))
                     .font(.system(size: Theme.fontSize(8.5)))
@@ -866,6 +867,7 @@ struct QuotaHistoryView: View {
             return Color(red: 0.66, green: 0.55, blue: 1.00)
         case (.claude, "周 · Fable"): // l10n-ignore
             return Color(red: 1.00, green: 0.72, blue: 0.16)
+        case (.gemini, "5 小时"): return .mint // l10n-ignore
         case (.codex, "周"): // l10n-ignore
             return Theme.codex
         default:

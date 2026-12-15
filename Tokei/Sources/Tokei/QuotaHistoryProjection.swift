@@ -3,6 +3,30 @@ import Foundation
 enum QuotaHistoryTool: String, CaseIterable, Identifiable {
     case claude = "Claude Code"
     case codex = "Codex"
+    case gemini = "Gemini"
+
+    init?(cardID: String) {
+        guard let match = Self.allCases.first(where: { $0.cardID == cardID }) else { return nil }
+        self = match
+    }
+
+    var cardID: String {
+        switch self {
+        case .claude: return "claude"
+        case .gemini: return "gemini"
+        case .codex: return "codex"
+        }
+    }
+
+    var weeklyWindow: String { self == .claude ? windowNames[1] : windowNames[0] }
+
+    func weekly(_ p: QuotaHistoryPoint) -> (remaining: Double?, observed: Int?, reset: Int?) {
+        switch self {
+        case .codex: return (p.codexWeekRemaining, p.codexReadingAt, p.codexWeekResetAt)
+        case .claude: return (p.claudeWeekRemaining, p.claudeReadingAt, p.claudeWeekResetAt)
+        case .gemini: return (p.geminiWeekRemaining, p.geminiReadingAt, p.geminiWeekResetAt)
+        }
+    }
 
     var id: String { rawValue }
 
@@ -11,6 +35,8 @@ enum QuotaHistoryTool: String, CaseIterable, Identifiable {
         case .claude:
             // 数据里的窗口标识（历史记录按它存），显示时再过 L()。
             return ["5 小时", "周 · 全部", "周 · Fable"] // l10n-ignore
+        case .gemini:
+            return ["周", "5 小时"] // l10n-ignore
         case .codex:
             return ["周"] // l10n-ignore
         }
@@ -103,6 +129,7 @@ struct QuotaHistoryProjection {
     var lineData: [QuotaChartDatum]
     var markerData: [QuotaChartDatum]
     var latestValues: [String: Double]
+    private(set) var latestReadingAt: [String: Int] = [:]
     var latestDatumIDs: Set<String>
     var changeEvents: [QuotaChangeEvent]
     var dropEvents: [QuotaChangeEvent]
@@ -156,6 +183,8 @@ struct QuotaHistoryProjection {
                 }
                 seriesByWindow[window, default: []].append(datum)
                 latestValues[window] = remaining
+                let fiveHour = tool == .gemini && window == "5 小时" // l10n-ignore
+                latestReadingAt[window] = fiveHour ? point.geminiFiveHourReadingAt : tool.weekly(point).observed
                 latestByWindow[window] = datum
                 hoverRows.append(.init(window: window, remaining: remaining))
 
@@ -242,14 +271,14 @@ struct QuotaHistoryProjection {
             $0.timestamp >= cutoff - maximumGap && $0.timestamp <= end
         }.sorted { $0.timestamp < $1.timestamp }
         for point in captures {
-            guard let remaining = tool == .codex ? point.codexWeekRemaining : point.claudeWeekRemaining else {
+            guard let remaining = tool.weekly(point).remaining else {
                 continue
             }
             guard remaining.isFinite, (0...100).contains(remaining) else {
                 return .unavailable("检测到无效额度读数") // l10n-ignore: localized at presentation
             }
-            guard let observedAt = tool == .codex ? point.codexReadingAt : point.claudeReadingAt,
-                  let resetAt = tool == .codex ? point.codexWeekResetAt : point.claudeWeekResetAt else {
+            guard let observedAt = tool.weekly(point).observed,
+                  let resetAt = tool.weekly(point).reset else {
                 if point.timestamp >= cutoff {
                     return .unavailable("旧记录缺少读数时间或周期") // l10n-ignore: localized at presentation
                 }
@@ -374,13 +403,12 @@ struct QuotaHistoryProjection {
             var uncertain = false
         }
         struct Reading { var at: Int; var value: Double; var reset: Int }
-        let window = tool == .codex ? "周" : "周 · 全部" // l10n-ignore: persisted window identity
+        let window = tool.weeklyWindow // l10n-ignore: persisted window identity
         func start(_ at: Int) -> Date {
             calendar.startOfDay(for: Date(timeIntervalSince1970: Double(at)))
         }
         func fields(_ p: QuotaHistoryPoint) -> (Double?, Int?, Int?) {
-            tool == .codex ? (p.codexWeekRemaining, p.codexReadingAt, p.codexWeekResetAt)
-                : (p.claudeWeekRemaining, p.claudeReadingAt, p.claudeWeekResetAt)
+            tool.weekly(p)
         }
         let sorted = points.sorted { $0.timestamp < $1.timestamp }
         var identities: [Int: Reading] = [:], conflicts: Set<Int> = []
@@ -579,6 +607,7 @@ struct QuotaHistoryProjection {
         for point: QuotaHistoryPoint,
         tool: QuotaHistoryTool
     ) -> [QuotaModelActivity] {
+        if tool == .gemini { return [] }
         guard tool == .codex else { return point.claudeActivity }
         return point.codexActivity.filter {
             $0.model.localizedCaseInsensitiveCompare("Codex Auto Review") != .orderedSame &&
@@ -609,6 +638,8 @@ struct QuotaHistoryProjection {
             return point.claudeWeekRemaining
         case (.claude, "周 · Fable"): // l10n-ignore
             return point.claudeFableWeekRemaining
+        case (.gemini, "周"): return point.geminiWeekRemaining // l10n-ignore
+        case (.gemini, "5 小时"): return point.geminiFiveHourRemaining // l10n-ignore
         case (.codex, "周"): // l10n-ignore
             return point.codexWeekRemaining
         default:

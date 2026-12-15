@@ -167,10 +167,84 @@ private struct ModelPerformanceTable: View {
     }
 }
 
+struct ProviderPerformanceTable: View {
+    let perf: PerfStat?
+    let hourly: PerfStat?
+    let tint: Color
+    var expanded = false
+    @State private var showAll = false
+
+    var body: some View {
+        let rows = (perf?.models ?? [:]).filter { $0.value.n > 0 }.sorted {
+            $0.value.n == $1.value.n ? $0.key < $1.key : $0.value.n > $1.value.n
+        }
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Text(L("平均输出速度") + " · tok/s")
+                    Spacer()
+                    Text(L("本机近 1 小时")).frame(width: 108, alignment: .trailing)
+                    Text(L("今日均速")).frame(width: 96, alignment: .trailing)
+                    Text(L("TTFT 中位数")).frame(width: 118, alignment: .trailing)
+                }.foregroundStyle(Theme.tSecondary)
+                ForEach(rows.prefix(expanded || showAll ? rows.count : 3), id: \.key) { row in
+                    HStack {
+                        Text(row.key).truncationMode(.middle).help(row.key)
+                        Spacer()
+                        let recent = hourly?.model(named: row.key)
+                        Text(speedText(recent?.tps)).foregroundStyle(mint)
+                            .frame(width: 108, alignment: .trailing)
+                            .help(L("%@ 个样本", String(recent?.n ?? 0)))
+                        Text(speedText(row.value.tps))
+                            .frame(width: 96, alignment: .trailing)
+                            .help(L("%@ 个样本", String(row.value.n)))
+                        Text(row.value.ttft.map(Fmt.seconds) ?? "—").foregroundStyle(tint)
+                            .frame(width: 118, alignment: .trailing)
+                    }.monospacedDigit()
+                }
+                if !expanded && rows.count > 3 {
+                    Button(showAll ? L("收起") : L("全部模型") + " (\(rows.count))") { showAll.toggle() }
+                        .buttonStyle(.plain).foregroundStyle(tint)
+                }
+            }.font(.system(size: Theme.fontSize(11), weight: .medium)).lineLimit(1)
+        } else if expanded {
+            Text(L("暂无数据")).foregroundStyle(Theme.tSecondary)
+        }
+    }
+}
+
 struct TodayTrends: View {
     @ObservedObject var store: Store
     @ObservedObject var history: QuotaHistoryStore
-    let codex: CodexStat
+    let tool: QuotaHistoryTool
+    let usage: Usage
+    private var tint: Color { tool == .codex ? Theme.codex : (tool == .gemini ? Theme.gemini : Theme.claude) }
+    private var useSession: Bool {
+        switch tool {
+        case .codex: return false
+        case .claude: return usage.claude.q7 == nil && usage.claude.q5 != nil
+        case .gemini:
+            let now = Int(Date().timeIntervalSince1970)
+            return usage.antigravity.geminiWindow("weekly", now: now) == nil &&
+                usage.antigravity.geminiWindow("5h", now: now) != nil
+        }
+    }
+
+    private var live: (used: Double?, stamp: Int?, reset: Int?, stale: Bool) {
+        switch tool {
+        case .codex:
+            let x = usage.codex
+            return (x.pw, x.q_updated, x.rw, x.pw_stale == true)
+        case .claude:
+            let x = usage.claude
+            if useSession { return (x.q5, x.q_updated, x.q5_reset, x.q5_stale == true) }
+            return (x.q7, x.q_updated, x.q7_reset, x.q7_stale == true)
+        case .gemini:
+            let x = usage.antigravity
+            let window = x.geminiWindow(useSession ? "5h" : "weekly", now: Int(Date().timeIntervalSince1970))
+            return (window?.used_pct, x.updated, window?.reset, window == nil)
+        }
+    }
     var open: (InsightPage) -> Void
     @ObservedObject private var dashboard = DashboardRepository.shared
     @State private var dayIndex: Int?
@@ -183,7 +257,9 @@ struct TodayTrends: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            trend(.quota, tint: Theme.codex) { quota }
+            if tool == .codex || live.used != nil || history.points.contains(where: { tool.weekly($0).remaining != nil }) {
+                trend(.quota, tint: tint) { quota }
+            }
             trend(.daily, tint: Theme.claude) { daily }
         }
         // Opening the panel starts a collection. Wait for its published snapshot
@@ -197,7 +273,7 @@ struct TodayTrends: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 5) {
                     Image(systemName: page == .quota ? "chart.xyaxis.line" : "chart.bar.fill").foregroundStyle(tint)
-                    Text(page == .quota ? L("周额度剩余") : L("每日 Token"))
+                    Text(page == .quota ? (useSession ? L("5h 剩余") : L("周额度剩余")) : L("每日 Token"))
                         .fontWeight(.semibold)
                     Spacer()
                     Text(page == .quota ? L("近 7 天") : L("全部工具 · 7 天"))
@@ -225,17 +301,24 @@ struct TodayTrends: View {
     private var quota: some View {
         let now = Int(Date().timeIntervalSince1970 / 60) * 60
         let week = 7 * 86400
+        let session = useSession
         let data = history.points
+        let balance: (QuotaHistoryPoint) -> Double? = { point in
+            if session { return tool == .gemini ? point.geminiFiveHourRemaining : point.claudeFiveHourRemaining }
+            return tool.weekly(point).remaining
+        }
         let hovered = quotaIndex.flatMap { data.indices.contains($0) ? data[$0] : nil }
-        let last = data.last { $0.codexWeekRemaining != nil }
-        let value = hovered?.codexWeekRemaining ?? codex.pw.map { 100 - $0 } ?? last?.codexWeekRemaining
-        let stamp = hovered?.timestamp ?? codex.q_updated ?? last?.codexReadingAt
-        let old = codex.pw_stale == true || codex.pw == nil || (stamp ?? 0) < now - 360
+        let last = data.last { balance($0) != nil }
+        let current = live
+        let value = hovered.flatMap { balance($0) } ?? current.used.map { 100 - $0 }
+            ?? last.flatMap { balance($0) }
+        let stamp = hovered?.timestamp ?? (current.used == nil ? last.flatMap { tool.weekly($0).observed } : current.stamp)
+        let old = current.stale || current.used == nil || (stamp ?? 0) < now - 360
         let note = hovered != nil || old
             ? (hovered == nil ? L("上次读数") + " " : "") + (stamp.map { Self.date($0) } ?? "—")
-            : (codex.rw.map { L("%@ 重置", Fmt.reset($0)) } ?? "")
+            : (current.reset.map { L("%@ 重置", Fmt.reset($0)) } ?? "")
         return VStack(alignment: .leading, spacing: 5) {
-            readout(value.map { String(format: "%.0f%%", $0) } ?? "—", note, Theme.codex)
+            readout(value.map { String(format: "%.0f%%", $0) } ?? "—", note, tint)
             GeometryReader { geo in
                 let w = geo.size.width
                 let h = geo.size.height
@@ -244,7 +327,7 @@ struct TodayTrends: View {
                     var gaps = Path()
                     var previous: Int?
                     for point in data {
-                        guard let pct = point.codexWeekRemaining else { continue }
+                        guard let pct = balance(point) else { continue }
                         let x = w * Double(point.timestamp - now + week) / Double(week)
                         let y = 2 + (h - 4) * (1 - pct / 100)
                         let next = CGPoint(x: x, y: y)
@@ -264,15 +347,15 @@ struct TodayTrends: View {
                         rule.move(to: CGPoint(x: 0, y: y)); rule.addLine(to: CGPoint(x: w, y: y))
                         context.stroke(rule, with: .color(.white.opacity(0.10)), lineWidth: 0.6)
                     }
-                    context.stroke(gaps, with: .color(Theme.codex.opacity(0.72)),
+                    context.stroke(gaps, with: .color(tint.opacity(0.72)),
                                    style: StrokeStyle(lineWidth: 1.2, lineCap: .round, dash: [3, 2]))
-                    context.stroke(curve, with: .color(Theme.codex), lineWidth: 1.7)
+                    context.stroke(curve, with: .color(tint), lineWidth: 1.7)
                 }
                 .overlay(alignment: .leading) {
                     if let point = hovered, w > 1 {
                         let x = w * Double(point.timestamp - now + week) / Double(week)
                         Rectangle()
-                            .fill(Theme.codex.opacity(0.65))
+                            .fill(tint.opacity(0.65))
                             .frame(width: 1, height: h)
                             .offset(x: min(w - 1, max(0, x - 0.5)))
                             .allowsHitTesting(false)
@@ -283,7 +366,7 @@ struct TodayTrends: View {
                     guard case let .active(pos) = phase, w > 0 else { quotaIndex = nil; return }
                     let time = now - week + Int(pos.x / w * Double(week))
                     let i = data.partitionPoint(for: time)
-                    quotaIndex = [i - 1, i].filter { data.indices.contains($0) && data[$0].codexWeekRemaining != nil && abs(data[$0].timestamp - time) <= 600 }
+                    quotaIndex = [i - 1, i].filter { data.indices.contains($0) && balance(data[$0]) != nil && abs(data[$0].timestamp - time) <= 600 }
                         .min { abs(data[$0].timestamp - time) < abs(data[$1].timestamp - time) }
                 }
             }.frame(height: 52)

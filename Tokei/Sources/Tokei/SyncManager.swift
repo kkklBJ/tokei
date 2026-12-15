@@ -649,6 +649,11 @@ final class SyncManager {
         for pair in pairs {
             var d = dst.get(pair.dst), s = src.get(pair.src)
             d.in += s.in; d.out += s.out; d.cached += s.cached
+            if let local = d.combinedSessions, let peer = s.combinedSessions {
+                d.combinedSessions = local + peer
+            } else {
+                d.combinedSessions = nil
+            }
             d.reason += s.reason; d.cost += s.cost; d.sessions += s.sessions
             d.hit = hitRate(cached: d.cached, input: d.in)
             mergeTokenModels(&d.models, s.models)

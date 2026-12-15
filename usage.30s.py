@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# TOKEI_COLLECTOR_REVISION=19
+# TOKEI_COLLECTOR_REVISION=22
 # <bitbar.title>AI Usage Bar</bitbar.title>
 # <bitbar.version>v0.1</bitbar.version>
 # <bitbar.author>local</bitbar.author>
@@ -313,6 +313,44 @@ ANTIGRAVITY_DAEMON_DIRS = (
     os.path.join(HOME, ".gemini", "antigravity-backup", "daemon"),
 )
 
+# OpenAI Standard, 2026-12-15, https://developers.openai.com/api/docs/pricing.md
+# Per million tokens. Only tiered rows have a 272K whole-request threshold.
+def _standard_price(pin, pout, read, write, long_rates=None):
+    price = {"in": pin, "out": pout, "cache_read": read, "cache_write": write}
+    if long_rates:
+        long_in, long_out, long_read = long_rates
+        price["long_context"] = {"threshold": 272_000, "in": long_in,
+                                 "out": long_out, "cache_read": long_read}
+    return price
+
+
+_OPENAI_STANDARD = {
+    "openai/gpt-6.3-astra": _standard_price(8.0, 40.0, 0.4, 10.0, (16.0, 60.0, 0.8)),
+    "openai/gpt-6.2-sol": _standard_price(2.0, 10.0, 0.1, 2.5, (4.0, 15.0, 0.2)),
+    "openai/gpt-6.1-terra": _standard_price(1.0, 5.0, 0.05, 1.25, (2.0, 7.5, 0.1)),
+    "openai/gpt-6-luna": _standard_price(0.1, 0.5, 0.01, 0.125, (0.2, 0.75, 0.02)),
+    "openai/gpt-6.2-astra": _standard_price(8.0, 40.0, 0.4, 10.0, (16.0, 60.0, 0.8)),
+    "openai/gpt-6-astra": _standard_price(10.0, 50.0, 1.0, 12.5, (20.0, 75.0, 2.0)),
+    "openai/gpt-6.1-sol": _standard_price(2.0, 10.0, 0.1, 2.5, (4.0, 15.0, 0.2)),
+    "openai/gpt-6-sol": _standard_price(2.0, 10.0, 0.2, 2.5, (4.0, 15.0, 0.4)),
+    "openai/gpt-5.6-sol": _standard_price(5.0, 30.0, 0.5, 6.25, (10.0, 45.0, 1.0)),
+    "openai/gpt-5.6-terra": _standard_price(2.0, 12.0, 0.2, 2.5, (4.0, 18.0, 0.4)),
+    "openai/gpt-5.6-luna": _standard_price(0.2, 1.2, 0.02, 0.25, (0.4, 1.8, 0.04)),
+    "openai/gpt-5.5": _standard_price(5.0, 30.0, 0.5, 0.0, (10.0, 45.0, 1.0)),
+    "openai/gpt-5.5-pro": _standard_price(30.0, 180.0, 0.0, 0.0, (60.0, 270.0, 0.0)),
+    "openai/gpt-5.4": _standard_price(2.5, 15.0, 0.25, 0.0, (5.0, 22.5, 0.5)),
+    "openai/gpt-5.4-pro": _standard_price(30.0, 180.0, 0.0, 0.0, (60.0, 270.0, 0.0)),
+    "openai/gpt-5.4-mini": _standard_price(0.75, 4.5, 0.075, 0.0),
+    "openai/gpt-5.4-nano": _standard_price(0.2, 1.25, 0.02, 0.0),
+    "openai/gpt-5.2": _standard_price(1.75, 14.0, 0.175, 0.0),
+    "openai/gpt-5.2-pro": _standard_price(21.0, 168.0, 0.0, 0.0),
+    "openai/gpt-5.1": _standard_price(1.25, 10.0, 0.125, 0.0),
+    "openai/gpt-4.1": _standard_price(2.0, 8.0, 0.5, 0.0),
+    "openai/gpt-4.1-mini": _standard_price(0.4, 1.6, 0.1, 0.0),
+    "openai/gpt-4o": _standard_price(2.5, 10.0, 1.25, 0.0),
+    "openai/gpt-4o-mini": _standard_price(0.15, 0.6, 0.075, 0.0),
+}
+
 # 每 1M token 美元单价。基准价来自 OpenRouter,外置在 pricing.json(由 --update-prices 同步);
 # pricing_overrides.json 做本地修正(write1h / 别名 / 缺漏),一键更新不覆盖它。
 # write5m / write1h = 5 分钟 / 1 小时 缓存写入价(OpenRouter 只给一档 cache_write=5m,
@@ -332,15 +370,7 @@ _DEFAULT_PRICES = {
     "anthropic/claude-opus-4.8":     {"in": 5.0,   "out": 25.0, "cache_read": 0.5,    "cache_write": 6.25},
     "anthropic/claude-sonnet-4.6":   {"in": 3.0,   "out": 15.0, "cache_read": 0.3,    "cache_write": 3.75},
     "anthropic/claude-haiku-4.5":    {"in": 1.0,   "out": 5.0,  "cache_read": 0.1,    "cache_write": 1.25},
-    "openai/gpt-5.6-sol":            {"in": 4.0,   "out": 20.0, "cache_read": 0.4,    "cache_write": 5.0},
-    "openai/gpt-5.6-terra":          {"in": 2.0,   "out": 12.0, "cache_read": 0.2,    "cache_write": 2.5},
-    "openai/gpt-5.6-luna":           {"in": 0.2,   "out": 1.2,  "cache_read": 0.02,   "cache_write": 0.25},
-    "openai/gpt-5.5":                {"in": 5.0,   "out": 30.0, "cache_read": 0.5,    "cache_write": 0.0},
-    "openai/gpt-6-astra":            {"in": 10.0,  "out": 50.0, "cache_read": 1.0,    "cache_write": 12.5},
-    "openai/gpt-6-sol":              {"in": 2.0,   "out": 10.0, "cache_read": 0.2,    "cache_write": 2.5},
-    "openai/gpt-6.1-sol":            {"in": 2.0,   "out": 10.0, "cache_read": 0.1,    "cache_write": 2.5},
-    "openai/gpt-6.1-terra":          {"in": 1.0,   "out": 5.0,  "cache_read": 0.05,   "cache_write": 1.25},
-    "openai/gpt-6-luna":             {"in": 0.1,   "out": 0.5,  "cache_read": 0.01,   "cache_write": 0.125},
+    **_OPENAI_STANDARD,
     "qwen/qwen3.8-max":              {"in": 2.0,   "out": 6.0,  "cache_read": 0.25,   "cache_write": 2.5},
     "qwen/qwen3.7-max":              {"in": 1.25,  "out": 3.75, "cache_read": 0.25,   "cache_write": 1.5625},
     "deepseek/deepseek-v4-pro":      {"in": 0.66,  "out": 1.98, "cache_read": 0.022,  "cache_write": 0.0},
@@ -448,6 +478,8 @@ def _load_official_pricing():
     return {model: price for model, price in models.items()
             if isinstance(model, str) and model.startswith("openai/")
             and isinstance(price, dict) and price.get("source") == _OPENAI_PRICING_URL
+            # Old collectors also wrote Fast/Ultrafast rows under this URL.
+            and (model not in _OPENAI_STANDARD or price.get("standard_only") is True)
             and all(_valid_price_number(price.get(k)) for k in ("in", "out", "cache_read"))
             and ("cache_write" not in price or _valid_price_number(price["cache_write"]))
             and price["in"] > 0 and price["out"] > 0}
@@ -460,7 +492,7 @@ _OFFICIAL_PRICING_DB = _load_official_pricing()
 _BUILTIN_OVERRIDE_MODELS = {
     # OpenAI Standard API rates, verified 2026-09-23 (Sol 6.1 09-30, Terra 6.1 10-27):
     # https://developers.openai.com/api/docs/pricing
-    **{model: dict(_DEFAULT_PRICES[model]) for model in (
+    **{model: {k: v for k, v in _DEFAULT_PRICES[model].items() if k != "long_context"} for model in (
         "openai/gpt-6-astra", "openai/gpt-6-sol", "openai/gpt-6.1-sol",
         "openai/gpt-6.1-terra", "openai/gpt-6-luna",
     )},
@@ -484,13 +516,13 @@ def _merge_pricing_overrides(overrides, official=None):
     official = _OFFICIAL_PRICING_DB if official is None else official
     fields = ("in", "out", "cache_read", "cache_write")
     models = {model: dict(price) for model, price in _BUILTIN_OVERRIDE_MODELS.items()}
-    for model, price in official.items():
+    for model, price in {**_OPENAI_STANDARD, **official}.items():
         models[model] = {**models.get(model, {}),
                          **{key: price[key] for key in fields if key in price}}
     if isinstance(user_models, dict):
         for model, price in user_models.items():
             # 安装时复制的内置默认值允许被新核实的官方价更新；真正的自定义值仍优先。
-            if model in official and price == _BUILTIN_OVERRIDE_MODELS.get(model):
+            if (model in official or model in _OPENAI_STANDARD) and price == _BUILTIN_OVERRIDE_MODELS.get(model):
                 continue
             if isinstance(price, dict):
                 models[model] = {**models.get(model, {}), **price}
@@ -526,7 +558,7 @@ def _effective_pricing_map(catalog=None, overrides=None, official=None):
         tier = _CLAUDE_LONG_PROMPT_TIERS.get(model)
         if tier:
             result[model]["long_prompt"] = list(tier)
-        profile = official.get(model, {}).get("long_context")
+        profile = official.get(model, _OPENAI_STANDARD.get(model, {})).get("long_context")
         if profile:
             result[model]["long_context"] = profile
     return result
@@ -550,7 +582,8 @@ def _make_pricing_fingerprint():
 
 _PRICING_FINGERPRINT = _make_pricing_fingerprint()
 _BUILTIN_REPRICE_MODELS = (
-    set(_BUILTIN_OVERRIDE_MODELS)
+    set(_OPENAI_STANDARD)
+    | set(_BUILTIN_OVERRIDE_MODELS)
     | set(_BUILTIN_OVERRIDE_ALIASES)
     | set(_BUILTIN_OVERRIDE_ALIASES.values())
     | {
@@ -559,11 +592,8 @@ _BUILTIN_REPRICE_MODELS = (
         "deepseek-v4-pro", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp",
     }
 )
-_BUILTIN_REPRICE_MULTIPLIERS = {
-    # OpenRouter previously supplied 2/10/0.2; current OpenAI direct rates are
-    # exactly 2x for every token class, including long-context multipliers.
-    "openai/gpt-5.6-sol": 2.0,
-}
+# Legacy prices can differ by tier. Replay events instead of scaling old totals.
+_BUILTIN_REPRICE_MULTIPLIERS = {}
 
 # 家族关键字 → 代表性 canonical id(精确匹配失败时回退)。
 _FAMILY = [
@@ -2723,6 +2753,8 @@ def scan_claude(bounds, cache):
         for path, entry in fc.items()
     }
     local_zone = _claude_local_zone()
+    end = datetime.now().astimezone()
+    start = end - timedelta(hours=1)
     for path, event in selected_events:
         dt = parse_ts(event.get("timestamp", ""))
         if dt is None:
@@ -2747,6 +2779,9 @@ def scan_claude(bounds, cache):
         if timing:
             _perf_add(day.setdefault("perf", {}), model, event["out"], timing[0],
                       timing[1] if len(timing) > 1 else None)
+            if start < dt <= end:
+                _perf_add(B["today"].setdefault("hourly", {}), model, event["out"], timing[0],
+                          timing[1] if len(timing) > 1 else None)
         amount = _claude_event_total(event)
         aggregate["hours"][dt.hour] += amount
         aggregate["day_hours"].setdefault(day_key, [0] * 24)[dt.hour] += amount
@@ -3758,7 +3793,7 @@ def _codex_estimated_cost(model, inp, cached, out):
     priced_model = _codex_price_model(model)
     base = _raw_price(priced_model)
     price_id = _pricing_id(priced_model)
-    profile = _OFFICIAL_PRICING_DB.get(price_id, {}).get("long_context")
+    profile = _OFFICIAL_PRICING_DB.get(price_id, _OPENAI_STANDARD.get(price_id, {})).get("long_context")
     overrides = _OVERRIDES if isinstance(_OVERRIDES, dict) else {}
     custom_models = overrides.get("models")
     custom = custom_models.get(price_id) if isinstance(custom_models, dict) else None
@@ -3833,6 +3868,9 @@ def _reprice_codex_event_caches(file_cache, changed_models, multipliers=None):
         try:
             count = int(entry.get("event_count", 0) or 0)
             events = list(_iter_codex_cached_events(file_path, limit=count))
+            if len(events) != count:
+                # A partial replay must never replace an intact historical total.
+                continue
             for event in events:
                 if len(event) < 11:
                     raise OSError("Codex event cache contains a short event")
@@ -5534,6 +5572,9 @@ def scan_codex(bounds, cache, local_only=False):
               "sessions": set(), "models": {}}
           for k in RANGE_KEYS}
     _assemble_codex_ranges(RB, merged_reserve_days, reserve_sessions)
+    for key in RANGE_KEYS:
+        # A session may use both pools. Count it only once in the overview.
+        B[key]["combined_sessions"] = len(B[key]["sessions"] | RB[key]["sessions"])
 
     # Find latest limits across all cached files
     latest_limits = None; latest_ts = None; plan_type = None
@@ -6080,6 +6121,9 @@ def scan_gemini(bounds, cache):
             sessions[sid] = (score, entry)
 
     days = {}
+    hourly = {}
+    end = datetime.now().astimezone()
+    start = end - timedelta(hours=1)
     for sid, (_, entry) in sessions.items():
         for event in entry.get("events", []):
             dt = parse_ts(event.get("timestamp", ""))
@@ -6104,6 +6148,8 @@ def scan_gemini(bounds, cache):
             timing = event.get("timing")
             if timing:
                 _perf_add(day.setdefault("perf", {}), model, out, timing[1], timing[0])
+                if start < dt <= end:
+                    _perf_add(hourly, model, out, timing[1], timing[0])
             day["in"] += inp; day["out"] += out; day["cached"] += cached
             day["thoughts"] += thoughts; day["cost"] += cost; day["sessions"].add(sid)
             day["hours"][dt.hour] += inp + out + thoughts
@@ -6144,6 +6190,7 @@ def scan_gemini(bounds, cache):
                 for field in ("in", "out", "cached", "thoughts"):
                     model_usage[field] += usage.get(field, 0)
                 model_usage["cost"] += usage.get("cost", 0)
+    B["today"]["hourly"] = hourly
     return {"ranges": B, "days": days}
 
 
@@ -17468,7 +17515,8 @@ def compute(local_only=False):
                            "pin": p["in"], "pout": p["out"], "pcr": p["cache_read"]})
         return {"hit": hit, "in": b["in"], "out": b["out"],
                 "cr": b["cr"], "cw": b["cw"], "cost": b["cost"], "models": models,
-                "sessions": len(b["sessions"]), "perf": _perf_summary(b.get("perf"), name=nice_model)}
+                "sessions": len(b["sessions"]), "hourly": _perf_summary(b.get("hourly"), name=nice_model),
+                "perf": _perf_summary(b.get("perf"), name=nice_model)}
 
     def codex_range(b):
         b = b or {}
@@ -17476,6 +17524,7 @@ def compute(local_only=False):
         return {"hit": hit, "in": b.get("in", 0) - b.get("cached", 0), "cached": b.get("cached", 0),
                 "out": b.get("out", 0), "reason": b.get("reason", 0), "cost": b.get("cost", 0.0),
                 "sessions": len(b.get("sessions", set())),
+                "combinedSessions": b.get("combined_sessions"),
                 "models": _format_token_models(b.get("models", {}), price_model=_codex_price_model),
                 "perf": _perf_summary(b.get("perf"))}
 
@@ -17492,6 +17541,7 @@ def compute(local_only=False):
         return {"hit": hit, "in": max(b["in"] - b["cached"], 0), "out": b["out"],
                 "cached": b["cached"], "thoughts": b["thoughts"], "cost": b["cost"],
                 "models": models, "sessions": len(b["sessions"]),
+                "hourly": _perf_summary(b.get("hourly"), name=nice_model),
                 "perf": _perf_summary(b.get("perf"), name=nice_model)}
 
     def grok_range(b):
@@ -18345,10 +18395,12 @@ def _update_catalog_prices():
 
 def _parse_openai_prices(markdown):
     """只读取官方 Standard 表，避免混入 Batch / Fast 的折扣或倍数。"""
-    start = markdown.find("### Standard pricing data")
-    end = markdown.find("### Batch pricing data", start)
-    if start < 0 or end < 0:
+    # Tier order changes. Only accept tables before the next Markdown heading.
+    section = re.search(r"(?m)^### Standard pricing data[ \t]*\r?$", markdown)
+    boundary = re.compile(r"(?m)^#{1,6}[ \t]+").search(markdown, section.end()) if section else None
+    if not boundary:
         raise ValueError("OpenAI Standard pricing section not found")
+    start, end = section.start(), boundary.start()
     if not re.search(r"Prices per (?:1M|1,000,000) tokens", markdown[:start], re.IGNORECASE):
         raise ValueError("OpenAI pricing unit is not per million tokens")
     threshold_match = re.search(r"Short context:\s*≤\s*([\d.]+)\s*([KM]?)\s+input tokens", markdown)
@@ -18401,7 +18453,10 @@ def _parse_openai_prices(markdown):
                 "threshold": threshold, "in": dollars(values["longcontextinput"]), "out": long_out,
                 "cache_read": long_cache,
             }
-        models["openai/" + model[1]] = price
+        key = "openai/" + model[1]
+        if key in models:
+            raise ValueError("Duplicate OpenAI Standard price")
+        models[key] = price
     if len(models) < 3:
         raise ValueError("OpenAI pricing table is incomplete")
     return models
@@ -18429,7 +18484,7 @@ def _update_openai_prices():
     old = _load_official_pricing()
     models = dict(old)
     for model, price in fetched.items():
-        models[model] = dict(price, source=_OPENAI_PRICING_URL, verified_at=now)
+        models[model] = dict(price, source=_OPENAI_PRICING_URL, verified_at=now, standard_only=True)
     overrides, _ = _merge_pricing_overrides(_OVERRIDES, official=models)
     effective = _effective_pricing_map(overrides=overrides, official=models)
     changed = {model for model in set(_PRICING_EFFECTIVE) | set(effective)

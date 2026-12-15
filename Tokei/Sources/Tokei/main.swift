@@ -217,6 +217,9 @@ final class Store: ObservableObject {
             totals[model.name, default: 0] +=
                 model.in + model.out + model.cr + model.cw
         }
+        let now = Int(Date().timeIntervalSince1970)
+        let week = usage.antigravity.geminiWindow("weekly", now: now)
+        let session = usage.antigravity.geminiWindow("5h", now: now)
         quotaHistory.record(QuotaCapture(
             claudeFiveHourRemaining: claudeQuotaSource.claude.q5_stale == true
                 ? nil : claudeQuotaSource.claude.q5.map { 100 - $0 },
@@ -230,6 +233,11 @@ final class Store: ObservableObject {
             codexWeekResetAt: usage.codex.rw,
             claudeReadingAt: claudeQuotaSource.claude.q_updated,
             codexReadingAt: usage.codex.q_updated,
+            geminiWeekRemaining: week?.used_pct.map { 100 - $0 },
+            geminiFiveHourRemaining: session?.used_pct.map { 100 - $0 },
+            geminiReadingAt: week == nil ? nil : usage.antigravity.updated,
+            geminiFiveHourReadingAt: session == nil ? nil : usage.antigravity.updated,
+            geminiWeekResetAt: week?.reset,
             claudeModelTotals: claudeModels,
             codexModelTotals: codexModels
         ))

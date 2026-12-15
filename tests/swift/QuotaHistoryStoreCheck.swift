@@ -29,6 +29,30 @@ struct QuotaHistoryStoreCheck {
         try expect(chart.hoverSamples.count == samples.count &&
                    chart.hoverSamples[59].rows.first?.remaining == 89, "hover keeps measured values")
 
+        let geminiURL = directory.appendingPathComponent("gemini.json")
+        let gemini = QuotaHistoryStore(fileURL: geminiURL)
+        let stamp = Int(base.timeIntervalSince1970)
+        gemini.record(QuotaCapture(geminiWeekRemaining: 85, geminiReadingAt: stamp,
+                                   geminiWeekResetAt: stamp + 7200), at: base)
+        gemini.record(QuotaCapture(claudeWeekRemaining: 42, geminiFiveHourRemaining: 60, geminiFiveHourReadingAt: stamp + 5), at: base)
+        gemini.record(QuotaCapture(geminiWeekRemaining: 82, geminiReadingAt: stamp + 60,
+                                   geminiWeekResetAt: stamp + 7200), at: base.addingTimeInterval(60))
+        gemini.flushPendingWrites()
+        let saved = QuotaHistoryStore(fileURL: geminiURL)
+        let chartG = QuotaHistoryProjection(points: saved.points, tool: .gemini)
+        try expect(chartG.latestValues["周"] == 82 && chartG.latestValues["5 小时"] == 60 &&
+                   chartG.dropEvents.first?.drop == 3 && saved.points.count == 2,
+                   "Gemini windows survive same-minute merge, reload and projection")
+        try expect(saved.points[0].claudeWeekRemaining == 42 && saved.points[0].geminiWeekResetAt == stamp + 7200,
+                   "shared Gemini balance stays separate from Claude")
+        try expect(chartG.latestReadingAt["周"] == stamp + 60 && chartG.latestReadingAt["5 小时"] == stamp + 5,
+                   "same-minute merge and later weekly update preserve independent reading times")
+        let sessionOnly = QuotaHistoryProjection(points: [
+            QuotaHistoryPoint(timestamp: stamp, geminiFiveHourRemaining: 75, geminiFiveHourReadingAt: stamp),
+            QuotaHistoryPoint(timestamp: stamp + 60, codexWeekRemaining: 40)
+        ], tool: .gemini)
+        try expect(sessionOnly.latestReadingAt["5 小时"] == stamp && sessionOnly.latestReadingAt["周"] == nil,
+                   "a session-only snapshot is not stale just because the weekly window is missing")
         let store = QuotaHistoryStore(fileURL: fileURL)
         store.record(
             QuotaCapture(

@@ -163,10 +163,10 @@ class GeminiUsageTests(unittest.TestCase):
             conv_dir.mkdir(parents=True)
             db_path = conv_dir / "session-12345.db"
 
-            now_sec = int(datetime.now().astimezone().timestamp())
+            now_sec = int(datetime.now().astimezone().timestamp()) - 1
             step0 = make_gen_step("gemini-3.7-flash", inp=200, out=50, cached=800, thoughts=20, ts_sec=now_sec)
             step1 = make_gen_step("gemini-3.7-flash", inp=500, out=100, cached=1200, thoughts=40,
-                                  ts_sec=now_sec + 10, with_response=True)
+                                  ts_sec=now_sec - 7200, with_response=True)
 
             conn = sqlite3.connect(str(db_path))
             conn.execute("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER)")
@@ -193,6 +193,9 @@ class GeminiUsageTests(unittest.TestCase):
             USAGE.GEMINI_DIRS = [str(conv_dir)]
             cache = {"v": USAGE._SCAN_CACHE_VERSION}
             result = USAGE.scan_gemini(USAGE.range_bounds(), cache)
+            recent = USAGE._perf_summary(result["ranges"]["today"]["hourly"])
+            self.assertEqual(recent["n"], 1)  # The second sample is outside the last hour.
+            self.assertEqual(recent["tps"], 100)
             with mock.patch.object(
                 USAGE, "_load_antigravity_db",
                 side_effect=AssertionError("unchanged Antigravity DB was reparsed"),

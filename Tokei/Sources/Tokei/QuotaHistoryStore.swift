@@ -18,6 +18,11 @@ struct QuotaHistoryPoint: Codable, Equatable, Identifiable {
     var codexWeekResetAt: Int?
     var claudeReadingAt: Int?
     var codexReadingAt: Int?
+    var geminiWeekRemaining: Double?
+    var geminiFiveHourRemaining: Double?
+    var geminiReadingAt: Int?
+    var geminiFiveHourReadingAt: Int?
+    var geminiWeekResetAt: Int?
     var fromCodexLog: Bool? = nil
     var claudeActivity: [QuotaModelActivity] = []
     var codexActivity: [QuotaModelActivity] = []
@@ -34,6 +39,11 @@ struct QuotaCapture {
     var codexWeekResetAt: Int?
     var claudeReadingAt: Int?
     var codexReadingAt: Int?
+    var geminiWeekRemaining: Double?
+    var geminiFiveHourRemaining: Double?
+    var geminiReadingAt: Int?
+    var geminiFiveHourReadingAt: Int?
+    var geminiWeekResetAt: Int?
     var claudeModelTotals: [String: Int]
     var codexModelTotals: [String: Int]
 
@@ -46,6 +56,11 @@ struct QuotaCapture {
         codexWeekResetAt: Int? = nil,
         claudeReadingAt: Int? = nil,
         codexReadingAt: Int? = nil,
+        geminiWeekRemaining: Double? = nil,
+        geminiFiveHourRemaining: Double? = nil,
+        geminiReadingAt: Int? = nil,
+        geminiFiveHourReadingAt: Int? = nil,
+        geminiWeekResetAt: Int? = nil,
         claudeModelTotals: [String: Int] = [:],
         codexModelTotals: [String: Int] = [:]
     ) {
@@ -57,6 +72,11 @@ struct QuotaCapture {
         self.codexWeekResetAt = codexWeekResetAt
         self.claudeReadingAt = claudeReadingAt
         self.codexReadingAt = codexReadingAt
+        self.geminiWeekRemaining = geminiWeekRemaining
+        self.geminiFiveHourRemaining = geminiFiveHourRemaining
+        self.geminiReadingAt = geminiReadingAt
+        self.geminiFiveHourReadingAt = geminiFiveHourReadingAt
+        self.geminiWeekResetAt = geminiWeekResetAt
         self.claudeModelTotals = claudeModelTotals
         self.codexModelTotals = codexModelTotals
     }
@@ -178,6 +198,11 @@ final class QuotaHistoryStore: ObservableObject {
             codexWeekResetAt: capture.codexWeekResetAt,
             claudeReadingAt: capture.claudeReadingAt,
             codexReadingAt: capture.codexReadingAt,
+            geminiWeekRemaining: normalized(capture.geminiWeekRemaining),
+            geminiFiveHourRemaining: normalized(capture.geminiFiveHourRemaining),
+            geminiReadingAt: capture.geminiReadingAt,
+            geminiFiveHourReadingAt: capture.geminiFiveHourReadingAt,
+            geminiWeekResetAt: capture.geminiWeekResetAt,
             claudeActivity: claudeActivity,
             codexActivity: codexActivity
         )
@@ -186,6 +211,7 @@ final class QuotaHistoryStore: ObservableObject {
             incoming.claudeWeekRemaining != nil ||
             incoming.claudeFableWeekRemaining != nil ||
             incoming.codexWeekRemaining != nil ||
+            incoming.geminiWeekRemaining != nil || incoming.geminiFiveHourRemaining != nil ||
             !incoming.claudeActivity.isEmpty ||
             !incoming.codexActivity.isEmpty
 
@@ -362,6 +388,15 @@ final class QuotaHistoryStore: ObservableObject {
         if incoming.codexWeekRemaining != nil {
             merged.codexWeekResetAt = incoming.codexWeekResetAt
             merged.codexReadingAt = incoming.codexReadingAt
+        }
+        if incoming.geminiWeekRemaining != nil {
+            merged.geminiWeekRemaining = incoming.geminiWeekRemaining
+            merged.geminiReadingAt = incoming.geminiReadingAt
+            merged.geminiWeekResetAt = incoming.geminiWeekResetAt
+        }
+        if incoming.geminiFiveHourRemaining != nil {
+            merged.geminiFiveHourRemaining = incoming.geminiFiveHourRemaining
+            merged.geminiFiveHourReadingAt = incoming.geminiFiveHourReadingAt
         }
         merged.claudeActivity = mergeActivity(existing.claudeActivity, incoming.claudeActivity)
         merged.codexActivity = mergeActivity(existing.codexActivity, incoming.codexActivity)

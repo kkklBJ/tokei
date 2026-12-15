@@ -46,6 +46,7 @@ struct PanelView: View {
     static var expandModelsForShot = false
     @State private var mode: PanelMode = PanelView.initialMode
     @State private var insight: InsightPage = .quota
+    @AppStorage("quotaHistoryTool") private var selectedQuotaTool: QuotaHistoryTool = .codex
     @State private var expandCodex = false
     @State private var showInactiveTools = false
     @State private var trailProjects: [TrailProject]?
@@ -281,16 +282,30 @@ struct PanelView: View {
                         }
                     }.padding(3).background(.black.opacity(0.17), in: RoundedRectangle(cornerRadius: 9))
                 }
-                if showCodex, let x = store.usage?.codex {
+                if selectedQuotaTool != .codex, let u = store.usage,
+                   let item = toolCards(for: u).first(where: { $0.visible && $0.id == selectedQuotaTool.cardID }) {
+                    Card(tint: item.tint, liftsOnHover: false) {
+                        let summary = todayMetrics(item, usage: u, named: true)
+                        summary
+                    }
+                } else if showCodex, let x = store.usage?.codex {
                     Card(tint: Theme.codex, liftsOnHover: false) {
-                        CodexHeadline(store: store, range: x.ranges.today, loadPreview: insight != .speed, showName: true) {
-                            insight = .speed
+                        CodexHeadline(store: store, range: x.todayOverview, loadPreview: insight != .speed, showName: true) {
+                            openTrend(.speed, tool: .codex)
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 }
                 switch insight {
-                case .speed: CodexOutputRateView(store: store)
+                case .speed:
+                    if selectedQuotaTool == .codex {
+                        CodexOutputRateView(store: store)
+                    } else if let u = store.usage {
+                        let gemini = selectedQuotaTool == .gemini
+                        ProviderPerformanceTable(perf: gemini ? u.gemini.ranges.today.perf : u.claude.ranges.today.perf,
+                                                 hourly: localHour(selectedQuotaTool),
+                                                 tint: gemini ? Theme.gemini : Theme.claude, expanded: true)
+                    }
                 case .daily: DailyTokenHistoryView(store: store)
                 case .quota, .cycles:
                     QuotaHistoryView(history: store.quotaHistory, onLoad: store.loadQuotaDetail,
@@ -308,20 +323,16 @@ struct PanelView: View {
                 SegmentedTabs(sel: $sel)
                 let visible = cards.filter { $0.visible }
                 if sel == .today {
-                    if showCodex && (u.codex.ranges.today.hasUsage || u.codex.hasQuotaData ||
-                                     u.codex.reserveRanges?.today.hasUsage == true) {
-                        codexOverview(u.codex)
-                    }
-                    let measured = visible.filter {
-                        $0.id != "codex" && UsageCardOrdering.tokens(for: $0.id, usage: u, range: .today) > 0
-                    }
-                    ForEach(UsageCardOrdering.sorted(measured) {
-                        UsageCardOrdering.tokens(for: $0.id, usage: u, range: .today)
-                    }) { item in
-                        todayCard(item, usage: u)
+                    let ranked = rankedToday(visible, usage: u)
+                    ForEach(ranked) { item in
+                        if item.id == "codex" && item.id == ranked.first?.id {
+                            codexOverview(u)
+                        } else {
+                            todayCard(item, usage: u, primary: item.id == ranked.first?.id)
+                        }
                     }
                     toolCardsLayout(visible.filter { item in
-                        item.id != "codex" && item.active && !measured.contains { $0.id == item.id }
+                        item.active && !ranked.contains { $0.id == item.id }
                     }, usage: u)
                 } else {
                     toolCardsLayout(visible.filter { $0.active }, usage: u)
@@ -426,6 +437,11 @@ struct PanelView: View {
             .buttonStyle(.plain)
             .tip(L("项目足迹"))
             Button {
+                if mode != .quotaHistory, let u = store.usage,
+                   let first = rankedToday(toolCards(for: u), usage: u).first,
+                   let tool = QuotaHistoryTool(cardID: first.id) {
+                    selectedQuotaTool = tool
+                }
                 insight = .quota
                 mode = mode == .quotaHistory ? .cards : .quotaHistory
             } label: {
@@ -760,15 +776,39 @@ struct PanelView: View {
         }
     }
 
-    private func todayCard(_ item: ToolCardItem, usage: Usage) -> some View {
+    private func rankedToday(_ cards: [ToolCardItem], usage: Usage) -> [ToolCardItem] {
+        UsageCardOrdering.sorted(cards.filter {
+            $0.visible && UsageCardOrdering.tokens(for: $0.id, usage: usage, range: .today) > 0
+        }) { UsageCardOrdering.tokens(for: $0.id, usage: usage, range: .today) }
+    }
+
+    private func localHour(_ tool: QuotaHistoryTool) -> PerfStat? {
+        let local = store.localUsage ?? (store.isOffline ? store.usage : nil)
+        return tool == .gemini ? local?.gemini.ranges.today.hourly : local?.claude.ranges.today.hourly
+    }
+
+    private func openTrend(_ page: InsightPage, tool: QuotaHistoryTool) {
+        selectedQuotaTool = tool
+        insight = page
+        mode = .quotaHistory
+    }
+
+    private func todayCard(_ item: ToolCardItem, usage: Usage, primary: Bool) -> some View {
         Card(tint: item.tint, liftsOnHover: false) {
             VStack(alignment: .leading, spacing: 12) {
                 cardHeadPlain(item.name, tint: item.tint, toolID: item.id, range: .today)
                 todayMetrics(item, usage: usage)
-                if item.id == "claude" {
+                if primary && (item.id == "claude" || item.id == "gemini") {
+                    let tool: QuotaHistoryTool = item.id == "claude" ? .claude : .gemini
+                    ProviderPerformanceTable(perf: todayMetrics(item, usage: usage).perf, hourly: localHour(tool), tint: item.tint)
+                    TodayTrends(store: store, history: store.quotaHistory, tool: tool, usage: usage) {
+                        openTrend($0, tool: tool)
+                    }.id(item.id)
+                }
+                if primary && item.id == "claude" {
                     weeklyCapacity("claude", reset: usage.claude.q7_reset, used: usage.claude.q7,
                                    stale: usage.claude.q7_stale, tint: item.tint)
-                } else if item.id == "grok", usage.grok.window == "week" {
+                } else if primary && item.id == "grok", usage.grok.window == "week" {
                     weeklyCapacity("grok", reset: usage.grok.reset, used: usage.grok.pct,
                                    stale: usage.grok.stale, tint: item.tint)
                 }
@@ -786,11 +826,11 @@ struct PanelView: View {
         if reset != nil || used != nil || tool == "codex" {
             let cycle = cycleDetail.payload?.currentCycle(for: tool, endingAt: reset)
             TodayCapacity(cycle: cycle, used: used, stale: stale == true || (reset ?? 0) <= Int(Date().timeIntervalSince1970),
-                          tint: tint) { insight = .cycles; mode = .quotaHistory }
+                          tint: tint) { openTrend(.cycles, tool: QuotaHistoryTool(cardID: tool) ?? .codex) }
         }
     }
 
-    private func todayMetrics(_ item: ToolCardItem, usage u: Usage) -> TodayMetrics {
+    private func todayMetrics(_ item: ToolCardItem, usage u: Usage, named: Bool = false) -> TodayMetrics {
         let id = item.id
         let total = UsageCardOrdering.tokens(for: id, usage: u, range: .today)
         func metrics(_ sessions: Int, _ hit: Double?, _ cost: Double?, _ perf: PerfStat?,
@@ -801,9 +841,15 @@ struct PanelView: View {
             parts.append((L("输出"), output))
             if let reason, reason > 0 { parts.append((included ? L("其中推理") : L("推理"), reason)) }
             return TodayMetrics(total: total, sessions: sessions, cost: cost.map { nativeMoney($0) } ?? "—",
-                                hit: hit, perf: perf, tint: item.tint, parts: parts, compact: panelWidth < 500)
+                                hit: hit, perf: perf, tint: item.tint, parts: parts, title: (named ? item.name + " · " : "") + L("今日总量"), compact: panelWidth < 500)
         }
         switch id {
+        case "codex":
+            let r = u.codex.todayOverview
+            var summary = metrics(r.sessions, r.hit, r.cost, r.perf, r.in, r.cached, r.out,
+                                  reason: r.reason, included: true)
+            summary.generationOnly = true
+            return summary
         case "claude":
             let r = u.claude.ranges.today
             return metrics(r.sessions, r.hit, r.cost, r.perf, r.in, r.cr, r.out, write: r.cw)
@@ -849,8 +895,9 @@ struct PanelView: View {
         }
     }
 
-    private func codexOverview(_ x: CodexStat) -> some View {
-        Card(tint: Theme.codex, liftsOnHover: false) {
+    private func codexOverview(_ u: Usage) -> some View {
+        let x = u.codex
+        return Card(tint: Theme.codex, liftsOnHover: false) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
                     HStack(spacing: 7) {
@@ -859,18 +906,18 @@ struct PanelView: View {
                     }
                     Spacer()
                     cardCopyButton(toolID: "codex", tint: Theme.codex, range: .today)
-                    Button { insight = .cycles; mode = .quotaHistory } label: {
+                    Button { openTrend(.cycles, tool: .codex) } label: {
                         Label(L("额度周期"), systemImage: "clock.arrow.circlepath")
                     }
                     .font(.system(size: Theme.fontSize(10), weight: .medium))
                     .foregroundStyle(Theme.tSecondary).buttonStyle(.plain)
                 }
-                CodexHeadline(store: store, range: x.ranges.today, loadPreview: true) {
-                    insight = .speed; mode = .quotaHistory
+                CodexHeadline(store: store, range: x.todayOverview, loadPreview: true) {
+                    openTrend(.speed, tool: .codex)
                 }
                 weeklyCapacity("codex", reset: x.rw, used: x.pw, stale: x.pw_stale, tint: Theme.codex)
-                TodayTrends(store: store, history: store.quotaHistory, codex: x) { page in
-                    insight = page; mode = .quotaHistory
+                TodayTrends(store: store, history: store.quotaHistory, tool: .codex, usage: u) { page in
+                    openTrend(page, tool: .codex)
                 }
                 if let p = x.p5 {
                     quotaRow(title: L("5h 剩余"), pct: 100 - p, reset: x.r5,
@@ -906,7 +953,7 @@ struct PanelView: View {
                     ]
                     if r.reason > 0 { items.append(.init("brain", L("推理"), Fmt.human(r.reason))) }
                     return items + perfMetrics(r.perf, generationOnly: true,
-                                               speedDetails: { insight = .speed; mode = .quotaHistory })
+                                               speedDetails: { openTrend(.speed, tool: .codex) })
                 }(), tint: Theme.codex)
                 if !r.models.isEmpty {
                     tokenModelDisclosure(r.models, open: $codexModelsOpen, tint: Theme.codex,
@@ -2814,14 +2861,14 @@ struct PanelView: View {
                     HStack(spacing: 2) {
                         // 没有公开价、借别的模型估算的，加「≈」，悬停说明参照了谁
                         Text(priceRef == nil ? "$" : "≈$").font(tagFont).foregroundStyle(tint)
-                        Text("\(String(format: "%.2g", pin))/\(String(format: "%.2g", pout))")
+                        Text("\(Fmt.unitPrice(pin))/\(Fmt.unitPrice(pout))")
                             .font(tagFont).foregroundStyle(tint)
                         // 缓存读常占 Token 的绝大部分：不写出它的单价，按输入 / 输出价
                         // 比较两个模型会得出反直觉的结论（例如 Opus 5.5 与 Sonnet 5.5 同为 0.2）。
                         if pcr > 0 {
                             Text("·").font(tagFont).foregroundStyle(tint.opacity(0.6))
                             Text(L("读")).font(labelFont).foregroundStyle(Theme.tSecondary)
-                            Text(String(format: "%.2g", pcr)).font(tagFont).foregroundStyle(tint)
+                            Text(Fmt.unitPrice(pcr)).font(tagFont).foregroundStyle(tint)
                         }
                     }
                     .padding(.horizontal, 6).padding(.vertical, 2.5)

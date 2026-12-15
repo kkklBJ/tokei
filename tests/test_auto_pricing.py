@@ -57,6 +57,31 @@ class AutoPricingTests(unittest.TestCase):
         self.assertEqual(p["long_context"], {"threshold": 272000, "in": 2, "out": 7.5, "cache_read": .1})
         self.assertEqual(prices["openai/gpt-5.4-mini"]["out"], 4.5)
 
+    def test_standard_stops_before_other_tiers_even_when_batch_is_last(self):
+        for tier in ("Fast", "Ultrafast", "New tier"):
+            page = PAGE.replace("### Batch pricing data", f"""### {tier} pricing data
+| Model | Input | Output | Cached input |
+| --- | --- | --- | --- |
+| gpt-9.1-terra | $24 | $120 | $1.20 |
+| gpt-9.2-test | $16 | $80 | $0.80 |
+### Batch pricing data""")
+            self.assertEqual(U._parse_openai_prices(page), U._parse_openai_prices(PAGE))
+
+    def test_incomplete_replay_keeps_cached_costs(self):
+        model = "openai/gpt-6.3-astra"
+        entry = {"active_model": model, "event_count": 1, "canonical": True,
+                 "days": {"2026-01-01": {"models": {model: {"in": 50, "cost": 0.4}}}}}
+        before = json.dumps(entry)
+        with mock.patch.object(U, "_codex_event_cache_ready", return_value=True), \
+                mock.patch.object(U, "_iter_codex_cached_events", return_value=iter([])):
+            self.assertFalse(U._reprice_codex_event_caches({"file": entry}, {model}))
+        self.assertEqual(json.dumps(entry), before)
+
+    def test_duplicate_standard_prices_rejected(self):
+        duplicate = next(row for row in PAGE.splitlines() if row.startswith("| gpt-5.4-mini"))
+        with self.assertRaises(ValueError):
+            U._parse_openai_prices(PAGE.replace(duplicate, duplicate + "\n" + duplicate))
+
     def test_changed_or_truncated_page_does_not_create_zero_prices(self):
         for page in ("", "<html>unavailable</html>", PAGE.replace("Standard pricing data", "renamed"),
                      PAGE.replace("Prices per 1M tokens.", "Prices per 1K tokens."),
@@ -75,6 +100,38 @@ class AutoPricingTests(unittest.TestCase):
         installed["models"][model]["in"] = 9.0
         merged, _ = U._merge_pricing_overrides(installed, official=official)
         self.assertEqual(merged[model]["in"], 9)
+
+    def test_standard_prices_on_fresh_install_and_pre_fix_upgrade(self):
+        model = "openai/gpt-6.3-astra"
+        legacy = {"source": U._OPENAI_PRICING_URL, "verified_at": int(time.time()),
+                  "in": 16, "out": 80, "cache_read": 0.8,
+                  "long_context": {"threshold": 272000, "in": 32, "out": 120, "cache_read": 1.6}}
+        for cached in ({}, {model: legacy}):
+            self.official.write_text(json.dumps({"models": cached}))
+            verified = U._load_official_pricing()
+            prices, _ = U._merge_pricing_overrides({}, official=verified)
+            with mock.patch.object(U, "_PRICING_DB", {}), mock.patch.object(U, "_OVERRIDES", {}), \
+                    mock.patch.object(U, "_OFFICIAL_PRICING_DB", verified), mock.patch.object(U, "_OV_MODELS", prices):
+                self.assertEqual(U._pricing_id("gpt-6.3-astra"), model)
+                self.assertEqual(U._raw_price(model)["out"], 40)
+                self.assertAlmostEqual(U._codex_estimated_cost(model, 272000, 260000, 1000), .24)
+                self.assertAlmostEqual(U._codex_estimated_cost(model, 272001, 260000, 1000), .460016)
+                effective = U._effective_pricing_map()[model]
+                self.assertEqual(effective["long_context"]["out"], 60)
+                self.assertNotEqual(effective["in"], legacy["in"])
+
+    def test_verified_standard_update_and_user_override_win_over_fallback(self):
+        model = "openai/gpt-6.3-astra"
+        newer = {"in": 9, "out": 42, "cache_read": .45, "cache_write": 12,
+                 "long_context": {"threshold": 400000, "in": 18, "out": 63, "cache_read": .9}}
+        with mock.patch.object(U, "_fetch_openai_prices", return_value={model: newer}), \
+                mock.patch.object(U, "_record_pricing_changes"):
+            U._update_openai_prices()
+        verified = U._load_official_pricing()
+        self.assertEqual(verified[model]["long_context"], newer["long_context"])
+        self.assertEqual(U._merge_pricing_overrides({}, verified)[0][model]["in"], 9)
+        manual = {"models": {model: {"in": 3}}}
+        self.assertEqual(U._merge_pricing_overrides(manual, verified)[0][model]["in"], 3)
 
     def test_official_context_threshold_and_prices_are_used_directly(self):
         model = "openai/gpt-9.1-terra"

@@ -130,6 +130,7 @@ class CodexLunaReserveTests(unittest.TestCase):
             result, _ = self._scan(tmp)
 
         main = result["ranges"]["all"]
+        self.assertEqual(main["combined_sessions"], 3)  # Mixed session appears in both pools.
         self.assertEqual(main["in"], 50000)
         self.assertEqual(main["cached"], 35000)
         self.assertEqual(main["out"], 800)
@@ -292,6 +293,7 @@ class CodexLunaReserveTests(unittest.TestCase):
 
         self.assertEqual(len(result["ranges"]["all"]["sessions"]), 1)
         self.assertEqual(len(result["reserve_ranges"]["all"]["sessions"]), 1)
+        self.assertEqual(result["ranges"]["all"]["combined_sessions"], 2)
         main_day = USAGE._codex_accounted_days(cache)[day_key]
         reserve_day = USAGE._codex_accounted_days(cache, reserve=True)[day_key]
         self.assertEqual(main_day["hours"][9], 120)
@@ -433,6 +435,8 @@ class CodexLunaReserveTests(unittest.TestCase):
         panel = (sources / "PanelView.swift").read_text()
         main = (sources / "main.swift").read_text()
 
+        self.assertIn("speedDetails: { openTrend(.speed, tool: .codex) }", panel)
+        self.assertNotIn("insight = .speed", panel)
         self.assertIn("var stale: Bool?", model)
         # 过期的 Reserve 读数不得当成当前值展示。原先的做法是整行藏掉，但额度
         # 在「有」和「没有」之间反复横跳同样让人看不懂，所以改成照常画出来、

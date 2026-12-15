@@ -436,10 +436,10 @@ class PricingCacheTests(unittest.TestCase):
                 )
         self.assertEqual(USAGE._resolve_id("gpt-5.6"), "openai/gpt-5.6-sol")
         self.assertEqual(USAGE._raw_price("gpt-5.6"), {
-            "in": 4.0,
-            "out": 20.0,
-            "cache_read": 0.4,
-            "cache_write": 5.0,
+            "in": 5.0,
+            "out": 30.0,
+            "cache_read": 0.5,
+            "cache_write": 6.25,
         })
         self.assertEqual(
             USAGE._resolve_id("qwen3.8-max-0902"),
