@@ -48,7 +48,8 @@ PYTHONPATH=tests python3 -m unittest test_updater_security test_packaging
 
 ### 持续集成
 
-- 推送到 main 或提交 PR 时，Core 在 Linux 上运行采集器冒烟、全量 Python 和共享 JS 测试。macOS 在 Apple Silicon 上跑同一套测试和原生 Swift 渲染检查，在 Intel 上执行 Release 编译和独立临时钥匙串升级测试。手动运行 macOS 并勾选 extended 可加测 Apple Silicon 的 macOS 15 和 26。
+- 推送到 main 或提交 PR 时，Core 在 Linux 上运行采集器冒烟、全量 Python 和共享 JS 测试。macOS 在 Intel 上运行同一套测试、Swift 编译和独立临时钥匙串升级验收。手动运行 macOS 并勾选 extended 可改用 Apple Silicon 跑全套测试，并加测 macOS 15 和 26 的钥匙串。
+- 仅当 GitHub 托管 Intel 主机触发[已知 Metal 断言](https://github.com/actions/runner-images/issues/15251)时，相关渲染用例标为跳过并写入任务摘要。发布前必须在实体 Mac 对同一提交执行 `PYTHONPATH=tests python3 -m unittest test_usage_summary test_doubaowork_model test_quota_history.QuotaHistoryTests.test_range_switch_does_not_show_old_curve_during_animation`，确认三项均通过且没有跳过。
 - Windows 目录、Windows 专项测试或 Windows 与共享测试工作流有改动时，自动验证 Windows 全量测试、前端、Rust 和安装包。共享采集器变更涉及 Windows 时，可在 Actions 手动运行 CI · Windows。
 - 本地完整回归使用 Python 3.12 虚拟环境，安装 `cryptography==50.0.1 zstandard==0.25.0`，在 windows 目录执行 `pnpm install --frozen-lockfile` 和 `pnpm test`，回根目录执行 `python -m unittest discover -s tests` 和 `node --test tests/test_doubaowork_quota_js.cjs`。真实钥匙串验收只在一次性 CI 主机运行。
 

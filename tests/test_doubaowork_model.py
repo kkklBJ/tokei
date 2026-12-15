@@ -5,6 +5,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+if __package__:
+    from .native_render import check_renderer
+else:
+    from native_render import check_renderer
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "Tokei" / "Sources" / "Tokei"
@@ -26,6 +31,7 @@ class DoubaoWorkModelTests(unittest.TestCase):
             image = Path(tmp) / "card.png"
             result = subprocess.run([str(binary), str(image)], cwd=ROOT, capture_output=True,
                                     text=True, timeout=30)
+            check_renderer(result, "Doubao share PNG")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Doubao Work decoding, sync union, zero-period sharing and native PNG checks passed", result.stdout)
             self.assertEqual(image.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")

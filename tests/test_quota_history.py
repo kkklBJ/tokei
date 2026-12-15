@@ -4,6 +4,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+if __package__:
+    from .native_render import check_renderer
+else:
+    from native_render import check_renderer
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -69,6 +74,7 @@ class QuotaHistoryTests(unittest.TestCase):
             ], capture_output=True, text=True, cwd=ROOT)
             self.assertEqual(compiled.returncode, 0, compiled.stderr)
             result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=15)
+            check_renderer(result, "Quota chart and popover")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("quota chart range switch checks passed", result.stdout)
             self.assertIn("popover input checks passed", result.stdout)

@@ -4,6 +4,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+if __package__:
+    from .native_render import check_renderer
+else:
+    from native_render import check_renderer
+
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEI_SRC = ROOT / "Tokei" / "Sources" / "Tokei"
@@ -36,6 +41,7 @@ class UsageSummaryBuilderTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
+            check_renderer(result, "Usage share PNG")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("usage summary builder checks passed", result.stdout)
 

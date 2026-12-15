@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       extended:
-        description: Also test Keychain on Apple Silicon (macOS 15 and 26)
+        description: Run full suite on Apple Silicon and add macOS 15/26 ARM Keychain tests
         type: boolean
         default: false
 permissions:
@@ -15,8 +15,7 @@ jobs:
   full-suite:
     uses: ./.github/workflows/suite.yml
     with:
-      # SwiftUI PNG and chart rendering abort in Metal on hosted Intel VMs.
-      runner: macos-15
+      runner: ${{ inputs.extended && 'macos-15' || 'macos-15-intel' }}
 
   build:
     runs-on: macos-15-intel
