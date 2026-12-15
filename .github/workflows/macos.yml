@@ -15,7 +15,8 @@ jobs:
   full-suite:
     uses: ./.github/workflows/suite.yml
     with:
-      runner: macos-15-intel
+      # SwiftUI PNG and chart rendering abort in Metal on hosted Intel VMs.
+      runner: macos-15
 
   build:
     runs-on: macos-15-intel

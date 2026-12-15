@@ -33,10 +33,10 @@ class UsageSummaryBuilderTests(unittest.TestCase):
             )
             result = subprocess.run(
                 [str(binary)],
-                check=True,
                 capture_output=True,
                 text=True,
             )
+            self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("usage summary builder checks passed", result.stdout)
 
 
