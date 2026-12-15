@@ -393,6 +393,10 @@ struct QuotaHistoryView: View {
                                 .foregroundStyle(Theme.tTertiary)
                         }
                     }
+                } else if cycle.current {
+                    Text(cycle.used_pct.map { $0 < QuotaCycle.minimumUsage ? L("用到 3% 后显示") : L("等待本周期用量") }
+                         ?? L("等待有效额度读数"))
+                        .font(.system(size: Theme.fontSize(10))).foregroundStyle(Theme.tTertiary)
                 }
             }
             if cycle.deviceBreakdown.count > 1 {

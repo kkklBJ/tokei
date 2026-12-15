@@ -759,3 +759,9 @@
 "本地修订 %@" = "Local build %@";
 "平滑趋势 · 悬停看实测" = "Trend · hover for readings";
 "请先将应用移至可写的应用程序目录" = "Move the app to a writable Applications folder first";
+"周额度预估" = "Est. weekly capacity";
+"等待本周期用量" = "Waiting for cycle usage";
+"本周期已用 %@ Token" = "%@ tokens this cycle";
+"用到 3% 后显示" = "Estimate starts at 3% usage";
+"本周期 Token ÷ 已用比例。按当前模型与缓存结构估算，实际可用量会变化。" = "Cycle tokens divided by the fraction used. Capacity varies with model mix and cache usage.";
+"Codex（未归属项目）" = "Codex (unassigned project)";

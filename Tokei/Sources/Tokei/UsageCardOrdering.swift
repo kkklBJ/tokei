@@ -48,22 +48,32 @@ enum UsageCardOrdering {
             return r.in + r.out + r.cr + r.cw
         default: break
         }
-        let r: TokenUsageRange
-        switch id {
-        case "zcode": r = u.zcode.ranges.get(range)
-        case "mimocode": r = u.mimocode.ranges.get(range)
-        case "pi": r = u.pi.ranges.get(range)
-        case "prime_agent": r = u.prime_agent.ranges.get(range)
-        case "workbuddy": r = u.workbuddy.ranges.get(range)
-        case "workbuddy-ai": r = u.workbuddyAI.ranges.get(range)
-        case "codebuddy": r = u.codebuddy.ranges.get(range)
-        case "deepseek_harness": r = u.deepseekHarness.ranges.get(range)
-        case "opencode": r = u.opencode.ranges.get(range)
-        case "qwencode": r = u.qwencode.ranges.get(range)
-        case "kimicode": r = u.kimicode.ranges.get(range)
-        case "cmdcode": r = u.cmdcode.ranges.get(range)
-        default: return 0
-        }
+        guard let r = tokenRange(for: id, usage: u, range: range) else { return 0 }
         return r.in + r.out + r.cr + r.cw + r.reason
+    }
+
+    static func tokenRange(for id: String, usage u: Usage, range: RangeKey) -> TokenUsageRange? {
+        switch id {
+        case "musecode": return u.musecode.ranges.get(range)
+        case "copilot": return u.copilot.ranges.get(range)
+        case "cursor": return u.cursor.usage?.ranges.get(range)
+        case "zai": return u.zai.usage?.ranges.get(range)
+        case "grok-bot": return u.grokBot.quota.usage?.ranges.get(range)
+        case "devin": return u.devin.ranges.get(range)
+        case "minimax": return u.minimax.ranges.get(range)
+        case "zcode": return u.zcode.ranges.get(range)
+        case "mimocode": return u.mimocode.ranges.get(range)
+        case "pi": return u.pi.ranges.get(range)
+        case "prime_agent": return u.prime_agent.ranges.get(range)
+        case "workbuddy": return u.workbuddy.ranges.get(range)
+        case "workbuddy-ai": return u.workbuddyAI.ranges.get(range)
+        case "codebuddy": return u.codebuddy.ranges.get(range)
+        case "deepseek_harness": return u.deepseekHarness.ranges.get(range)
+        case "opencode": return u.opencode.ranges.get(range)
+        case "qwencode": return u.qwencode.ranges.get(range)
+        case "kimicode": return u.kimicode.ranges.get(range)
+        case "cmdcode": return u.cmdcode.ranges.get(range)
+        default: return nil
+        }
     }
 }

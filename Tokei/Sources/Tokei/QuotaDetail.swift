@@ -34,10 +34,12 @@ struct QuotaCycle: Codable, Identifiable {
     /// 重锚会把周期截短,月窗口也有长短 —— 照实标出来。
     var durationDays: Double { Double(end - start) / 86400 }
 
+    static let minimumUsage = 3.0
+
     private var projectionUsage: Double? {
         guard projection_available != false, let used = used_pct, used.isFinite,
               used > 0, used <= 100 else { return nil }
-        guard used >= 3 else { return nil }
+        guard used >= Self.minimumUsage else { return nil }
         return used
     }
 

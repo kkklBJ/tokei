@@ -22,31 +22,12 @@ struct CodexHeadline: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 14) {
-                metric((showName ? "Codex · " : "") + L("今日总量"), Fmt.human(range.tokens), Theme.tPrimary,
-                       L("%@ 个会话", String(range.sessions)))
-                    .help(Fmt.grouped(range.tokens) + " tokens")
-                Divider().frame(height: 52)
-                metric(L("等值 API 金额"), String(format: "$%.2f", range.cost), Theme.tPrimary,
-                       L("缓存命中 %@", String(format: "%.1f%%", range.hit)))
-                    .help(L("按 API 价格估算"))
-                Divider().frame(height: 52)
-                Button(action: showSpeed) {
-                    metric(L("今日均速") + " · tok/s", speedText(range.perf?.generation?.speed), mint,
-                           L("%@ 个样本", String(range.perf?.generation?.n ?? 0)))
-                }.buttonStyle(.plain).frame(maxWidth: .infinity)
-                Divider().frame(height: 52)
-                metric(L("TTFT 中位数"), range.perf?.ttft.map(Fmt.seconds) ?? "—", Theme.codex,
-                       L("%@ 个样本", String(range.perf?.tn ?? 0)))
-            }
-            HStack(spacing: 12) {
-                item(L("输入"), range.in)
-                item(L("缓存读"), range.cached)
-                item(L("输出"), range.out)
-                item(L("其中推理"), range.reason)
-            }
-            .padding(.horizontal, 10).padding(.vertical, 8)
-            .background(.black.opacity(0.13), in: RoundedRectangle(cornerRadius: 8))
+            TodayMetrics(total: range.tokens, sessions: range.sessions, cost: String(format: "$%.2f", range.cost),
+                         hit: range.hit, perf: range.perf, tint: Theme.codex,
+                         parts: [(L("输入"), range.in), (L("缓存读"), range.cached),
+                                 (L("输出"), range.out), (L("其中推理"), range.reason)],
+                         title: (showName ? "Codex · " : "") + L("今日总量"),
+                         generationOnly: true, showSpeed: showSpeed)
             if !showName {
                 ModelPerformanceTable(range: range, repository: store.codexOutputRate, showSpeed: showSpeed)
             }
@@ -60,6 +41,57 @@ struct CodexHeadline: View {
     private func refresh() {
         guard loadPreview, store.popoverVisible, !store.isOffline else { return }
         store.codexOutputRate.loadPreview()
+    }
+
+}
+
+struct TodayMetrics: View {
+    let total: Int
+    let sessions: Int
+    var cost: String
+    let hit: Double?
+    let perf: PerfStat?
+    let tint: Color
+    var parts: [(String, Int)]
+    var title = L("今日总量")
+    var generationOnly = false
+    var showSpeed: (() -> Void)? = nil
+    var compact = false
+
+    private var speedMetric: some View {
+        let generation = perf?.generation
+        let pure = generationOnly || generation?.speed != nil
+        let count = pure ? generation?.n : perf?.n
+        let speed = pure ? generation?.speed : perf?.tps
+        let label = pure ? L("今日均速") : ((perf?.en ?? 0) > 0 ? L("平均输出速度（含等待）") : L("平均输出速度"))
+        return metric(label + " · tok/s", speedText((count ?? 0) > 0 ? speed : nil), mint,
+                      L("%@ 个样本", String(count ?? 0)))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .leading),
+                                     count: compact ? 2 : 4), spacing: 9) {
+                metric(title, Fmt.human(total), Theme.tPrimary, sessions > 0 ? L("%@ 个会话", String(sessions)) : "Token")
+                    .help(Fmt.grouped(total) + " tokens")
+                metric(L("等值 API 金额"), cost, Theme.tPrimary,
+                       hit.map { L("缓存命中 %@", String(format: "%.1f%%", $0)) } ?? "—")
+                    .help(L("按 API 价格估算"))
+                if let showSpeed {
+                    Button(action: showSpeed) { speedMetric }.buttonStyle(.plain)
+                } else { speedMetric }
+                metric(L("TTFT 中位数"), perf?.ttft.map(Fmt.seconds) ?? "—", tint,
+                       L("%@ 个样本", String(perf?.tn ?? (perf?.ttft == nil ? 0 : perf?.n ?? 0))))
+            }
+            if !parts.isEmpty {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .leading),
+                                         count: min(parts.count, compact ? 2 : 5)), spacing: 6) {
+                    ForEach(parts.indices, id: \.self) { i in item(parts[i].0, parts[i].1) }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background(.black.opacity(0.13), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
     }
 
     private func metric(_ label: String, _ value: String, _ color: Color, _ note: String) -> some View {
@@ -300,5 +332,48 @@ private extension Array where Element == QuotaHistoryPoint {
             if self[mid].timestamp < timestamp { lo = mid + 1 } else { hi = mid }
         }
         return lo
+    }
+}
+
+
+/// Use the same cycle snapshot as the detail page. No additional collector.
+struct TodayCapacity: View {
+    let cycle: QuotaCycle?
+    let used: Double?
+    let stale: Bool
+    let tint: Color
+    let open: () -> Void
+
+    private var estimate: String {
+        guard !stale, let used, (0...100).contains(used) else { return L("等待有效额度读数") }
+        if used < QuotaCycle.minimumUsage { return L("用到 3% 后显示") }
+        guard let cycle, cycle.used_pct == used, let projected = cycle.projectedTotal else {
+            return L("等待本周期用量")
+        }
+        return "≈ " + Fmt.human(projected) + " Token"
+    }
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 8) {
+                Image(systemName: "gauge.medium").foregroundStyle(tint)
+                Text(L("周额度预估")).foregroundStyle(Theme.tSecondary)
+                Text(estimate).fontWeight(.semibold).foregroundStyle(tint)
+                Spacer(minLength: 3)
+                if let cycle {
+                    Text(L("本周期已用 %@ Token", Fmt.human(cycle.tokens)))
+                }
+                if let used, !stale {
+                    Text(String(format: "· %.1f%%", used))
+                }
+                Image(systemName: "chevron.right")
+            }
+            .font(.system(size: Theme.fontSize(11))).monospacedDigit()
+            .foregroundStyle(Theme.tSecondary).lineLimit(1).minimumScaleFactor(0.72)
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(tint.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .help(L("本周期 Token ÷ 已用比例。按当前模型与缓存结构估算，实际可用量会变化。"))
     }
 }

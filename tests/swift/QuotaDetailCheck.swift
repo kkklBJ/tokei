@@ -51,6 +51,17 @@ struct QuotaDetailCheck {
         expect(corrected.currentCycle(for: "claude", endingAt: 1431, at: 1000) != nil, "observed correction")
         expect(corrected.currentCycle(for: "claude", endingAt: 1432, at: 1000) == nil, "unobserved correction")
         expect(corrected.currentCycle(for: "claude", endingAt: 1431, at: 1101) == nil, "expired stable window")
+        var weekly = legacy
+        weekly.tokens = 60_000_000
+        weekly.projection_available = true
+        weekly.used_pct = 2
+        expect(weekly.projectedTotal == nil, "2% is too early")
+        weekly.used_pct = 3
+        expect(weekly.projectedTotal == 2_000_000_000, "3% starts weekly estimates")
+        weekly.used_pct = 5
+        expect(weekly.projectedTotal == 1_200_000_000, "weekly capacity uses cycle tokens")
+        weekly.tokens = 0
+        expect(weekly.projectedTotal == nil, "missing usage is not zero capacity")
         let p = QuotaDetailPayload(daily: [], cycles: [legacy], devices: [], missing: [], now: 1000)
         expect(p.currentCycle(for: "claude", endingAt: 1100, at: 1000) != nil, "matching reset")
         expect(p.currentCycle(for: "claude", endingAt: 1160, at: 1000) != nil, "tolerate positive 60-second drift")

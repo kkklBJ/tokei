@@ -306,12 +306,29 @@ struct PanelView: View {
             } else if let u = store.usage {
                 let cards = toolCards(for: u)
                 SegmentedTabs(sel: $sel)
-                let featured = sel == .today && cards.contains { $0.id == "codex" && $0.visible && $0.active }
-                if featured { codexOverview(u.codex) }
-                toolCardsLayout(cards.filter {
-                    $0.visible && $0.active && !(featured && $0.id == "codex")
-                }, usage: u)
-                inactiveToolsLine(cards)
+                let visible = cards.filter { $0.visible }
+                if sel == .today {
+                    if showCodex && (u.codex.ranges.today.hasUsage || u.codex.hasQuotaData ||
+                                     u.codex.reserveRanges?.today.hasUsage == true) {
+                        codexOverview(u.codex)
+                    }
+                    let measured = visible.filter {
+                        $0.id != "codex" && UsageCardOrdering.tokens(for: $0.id, usage: u, range: .today) > 0
+                    }
+                    ForEach(UsageCardOrdering.sorted(measured) {
+                        UsageCardOrdering.tokens(for: $0.id, usage: u, range: .today)
+                    }) { item in
+                        todayCard(item, usage: u)
+                    }
+                    toolCardsLayout(visible.filter { item in
+                        item.id != "codex" && item.active && !measured.contains { $0.id == item.id }
+                    }, usage: u)
+                } else {
+                    toolCardsLayout(visible.filter { $0.active }, usage: u)
+                }
+                inactiveToolsLine(cards.filter {
+                    sel != .today || $0.active || UsageCardOrdering.tokens(for: $0.id, usage: u, range: .today) == 0
+                })
             } else {
                 HStack(spacing: 8) {
                     Spacer()
@@ -743,6 +760,95 @@ struct PanelView: View {
         }
     }
 
+    private func todayCard(_ item: ToolCardItem, usage: Usage) -> some View {
+        Card(tint: item.tint, liftsOnHover: false) {
+            VStack(alignment: .leading, spacing: 12) {
+                cardHeadPlain(item.name, tint: item.tint, toolID: item.id, range: .today)
+                todayMetrics(item, usage: usage)
+                if item.id == "claude" {
+                    weeklyCapacity("claude", reset: usage.claude.q7_reset, used: usage.claude.q7,
+                                   stale: usage.claude.q7_stale, tint: item.tint)
+                } else if item.id == "grok", usage.grok.window == "week" {
+                    weeklyCapacity("grok", reset: usage.grok.reset, used: usage.grok.pct,
+                                   stale: usage.grok.stale, tint: item.tint)
+                }
+                DisclosureGroup(L("模型、性能与额度明细")) {
+                    item.makeContent().padding(.top, 8)
+                }
+                .font(.system(size: Theme.fontSize(11), weight: .medium))
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func weeklyCapacity(_ tool: String, reset: Int?, used: Double?, stale: Bool?, tint: Color) -> some View {
+        if reset != nil || used != nil || tool == "codex" {
+            let cycle = cycleDetail.payload?.currentCycle(for: tool, endingAt: reset)
+            TodayCapacity(cycle: cycle, used: used, stale: stale == true || (reset ?? 0) <= Int(Date().timeIntervalSince1970),
+                          tint: tint) { insight = .cycles; mode = .quotaHistory }
+        }
+    }
+
+    private func todayMetrics(_ item: ToolCardItem, usage u: Usage) -> TodayMetrics {
+        let id = item.id
+        let total = UsageCardOrdering.tokens(for: id, usage: u, range: .today)
+        func metrics(_ sessions: Int, _ hit: Double?, _ cost: Double?, _ perf: PerfStat?,
+                     _ input: Int, _ cached: Int, _ output: Int, write: Int? = nil,
+                     reason: Int? = nil, included: Bool = false) -> TodayMetrics {
+            var parts = [(L("输入"), input), (L("缓存读"), cached)]
+            if let write { parts.append((L("缓存写"), write)) }
+            parts.append((L("输出"), output))
+            if let reason, reason > 0 { parts.append((included ? L("其中推理") : L("推理"), reason)) }
+            return TodayMetrics(total: total, sessions: sessions, cost: cost.map { nativeMoney($0) } ?? "—",
+                                hit: hit, perf: perf, tint: item.tint, parts: parts, compact: panelWidth < 500)
+        }
+        switch id {
+        case "claude":
+            let r = u.claude.ranges.today
+            return metrics(r.sessions, r.hit, r.cost, r.perf, r.in, r.cr, r.out, write: r.cw)
+        case "gemini":
+            let r = u.gemini.ranges.today
+            return metrics(r.sessions, r.hit, r.cost, r.perf, r.in, r.cached, r.out, reason: r.thoughts)
+        case "grok":
+            let r = u.grok.ranges.today
+            return metrics(r.sessions, r.hit, r.cost > 0 ? r.cost : nil, r.perf, r.in, r.cr, r.out, reason: r.reason)
+        case "qoder":
+            let r = u.qoder.ranges.today
+            return metrics(r.sessions, nil, nil, nil, r.in, r.cached, r.out)
+        case "qoderwork", "qodercli", "qodercli_cn":
+            let r = id == "qoderwork" ? u.qoderwork.ranges.today :
+                (id == "qodercli" ? u.qodercli.ranges.today : u.qodercliCN.ranges.today)
+            return metrics(r.sessions, r.hit, nil, r.perf, r.in, r.cr, r.out, write: r.cw)
+        case "hermes":
+            let r = u.hermes.ranges.today
+            return metrics(r.sessions, r.hit, r.cost, r.perf, r.in, r.cr, r.out, write: r.cw, reason: r.reason)
+        case "openclaw":
+            let r = u.openclaw.ranges.today
+            return metrics(r.sessions, r.hit, r.cost, r.perf, r.in, r.cr, r.out, write: r.cw, reason: r.reason, included: true)
+        default:
+            let r = UsageCardOrdering.tokenRange(for: id, usage: u, range: .today) ?? TokenUsageRange()
+            let account = ["cursor", "zai", "grok-bot"].contains(id)
+            let outputOnly = id == "copilot"
+            let cost = outputOnly || id == "codebuddy" || (account && r.cost == 0) ? "—" : estimatedCostLabel(r)
+            var summary = metrics(r.sessions, outputOnly || !r.hasComponents ? nil : r.hit, nil, r.perf,
+                                  r.in, r.cr, r.out, write: r.cw, reason: r.reason, included: id == "musecode")
+            summary.cost = cost
+            if outputOnly {
+                summary.title = L("仅输出")
+                summary.parts = [(L("输出"), r.out), (L("推理"), r.reason)]
+            } else if !r.hasComponents {
+                summary.parts = []
+            } else if id == "deepseek_harness" {
+                summary.parts = [(L("输入"), r.in + r.cr + r.cw), (L("其中缓存读"), r.cr),
+                                 (L("输出"), r.out + r.reason), (L("其中推理"), r.reason)]
+            }
+            if account { summary.title = L("%@ 账号总量", r.coverage.map { L10n.data($0) } ?? sel.label) }
+            summary.generationOnly = id == "workbuddy" || id == "workbuddy-ai"
+            return summary
+        }
+    }
+
     private func codexOverview(_ x: CodexStat) -> some View {
         Card(tint: Theme.codex, liftsOnHover: false) {
             VStack(alignment: .leading, spacing: 12) {
@@ -762,6 +868,7 @@ struct PanelView: View {
                 CodexHeadline(store: store, range: x.ranges.today, loadPreview: true) {
                     insight = .speed; mode = .quotaHistory
                 }
+                weeklyCapacity("codex", reset: x.rw, used: x.pw, stale: x.pw_stale, tint: Theme.codex)
                 TodayTrends(store: store, history: store.quotaHistory, codex: x) { page in
                     insight = page; mode = .quotaHistory
                 }
