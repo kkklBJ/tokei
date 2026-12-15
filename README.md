@@ -14,6 +14,14 @@ Jack's Tokei 基于 [Tokei（知度）](https://github.com/cclank/tokei)，把�
 
 ## 快速开始
 
+**交给 Coding Agent 安装** · 将下面这句话发给能操作本机终端的 Agent 即可。
+
+> 请按 https://github.com/kkklBJ/tokei/blob/main/INSTALL.md 在这台 Mac 安装并启动 Jack's Tokei 最新正式版，确认进程正在运行。如果需要我处理系统授权，请告诉我具体步骤。
+
+桌面版安装入口是 [scripts/install_macos.py](scripts/install_macos.py)。根目录的 `install.sh` 仅用于部署远程采集器。
+
+### 手动安装
+
 1. [下载 DMG](https://github.com/kkklBJ/tokei/releases/latest/download/Jacks-Tokei.dmg)，将 **Jack's Tokei.app** 拖入「应用程序」。如果在用原版，请先退出并关闭它的开机启动，两版共用 `~/.tokei`。
 2. 从「应用程序」打开，点击菜单栏图标，选择「今日」。应用从支持的工具读取本机使用记录。只有会话数或额度的工具会标明统计范围。
 3. 想查某一天的消耗，点「每日 Token」。想看某次任务前后的余量，点「周额度剩余」。需要查询账号额度时，在「设置 → 隐私与额度」查看对应工具的选项。

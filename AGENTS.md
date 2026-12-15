@@ -2,7 +2,11 @@
 
 本仓库维护 Jack's Tokei 的 macOS 版。产品行为见 [README](README.md)，代码入口、分支、测试和发布步骤见[开发指南](DEVELOPMENT.md)。
 
-## 开始工作
+## 用户只想安装应用时
+
+按 [INSTALL.md](INSTALL.md) 执行。已有仓库时在根目录运行 `python3 -I scripts/install_macos.py`，确认看到 `RUNNING`。不要运行根目录的 `install.sh`（远程采集器），无需构建、修改 Git 身份或设置同步。用户只要求介绍、检查或评估时不要直接安装。
+
+## 开始开发
 
 - 先用 `git status -sb` 核对分支和已有改动。自用版在 `main` 维护，`origin` 是 `kkklBJ/tokei`。保留用户和其他会话的改动，只提交本次相关文件。
 - 按需移植上游改动，保留今日概览、分模型速度、TTFT 和额度图交互。向 `cclank/tokei` 贡献时从最新 `upstream/main` 单开分支，一个 PR 聚焦一个问题。

@@ -1,10 +1,59 @@
 # 安装与更新 Jack's Tokei
 
-[返回首页](README.md) · [最新版本](https://github.com/kkklBJ/tokei/releases/latest)
+[返回首页](README.md) · [最新版本](https://github.com/kkklBJ/tokei/releases/latest) · [手动安装](#手动安装)
 
 支持 macOS 13 及以上的 Apple Silicon 和 Intel Mac。采集器需要 Python 3，建议使用 [Python 3.11 或更新版本](https://www.python.org/downloads/macos/)。在终端运行 `python3 --version` 可以查看已安装的版本。
 
-## 首次安装
+## 交给 Coding Agent 安装
+
+把下面这句话交给可以访问这台 Mac 终端的 Agent。只在远端容器运行的 Agent 无法安装到你的 Mac。若从安装包内阅读本文，请以 [在线指南](https://github.com/kkklBJ/tokei/blob/main/INSTALL.md) 为准。
+
+> 请按 https://github.com/kkklBJ/tokei/blob/main/INSTALL.md 安装并启动 Jack's Tokei 最新正式版，确认正在运行，告诉我版本和安装位置。遇到系统审批或旧版冲突再找我。
+
+### Agent 执行步骤
+
+目标是安装 `kkklBJ/tokei` 发布的 **macOS 桌面版**。无需克隆仓库、编译源码、登录 GitHub 或提供 API Key。根目录的 `install.sh` 会部署远程采集器，请勿执行。
+
+1. 确认是在目标 Mac 的当前登录用户下执行。使用系统或 Homebrew 的 Python 3.8 及以上版本，缺少时见下方处理表。
+2. 如果已经在本仓库的最新 `main` 根目录，运行 `python3 -I scripts/install_macos.py`。只有网页链接时，在终端运行下面的完整命令。两种方式选一种。
+3. 检查退出状态和最后一行。只有退出码为 0 且显示 `RUNNING` 才能报告已启动。如果用户明确只要安装、不启动，可以给脚本加 `--no-launch`。
+
+```bash
+(
+  set -eu
+  py=""
+  for candidate in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
+    if [ -x "$candidate" ]; then
+      py="$candidate"
+      break
+    fi
+  done
+  if [ -z "$py" ] || { [ "$py" = /usr/bin/python3 ] && ! xcode-select -p >/dev/null 2>&1; }; then
+    echo "BLOCKED 请先安装 Python 3，参见下方处理表。" >&2
+    exit 1
+  fi
+  work="$(mktemp -d)"
+  trap 'rm -f "$work/install_macos.py"; rmdir "$work"' EXIT
+  curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 60 \
+    https://raw.githubusercontent.com/kkklBJ/tokei/main/scripts/install_macos.py \
+    -o "$work/install_macos.py"
+  "$py" -I "$work/install_macos.py"
+)
+```
+
+[安装脚本](scripts/install_macos.py)会自动下载最新正式版，核对版本、来源、完整性和应用签名，挂载镜像并复制应用，最后推出镜像并启动。优先使用 `/Applications`，首次安装时若不可写就使用 `~/Applications`。无需 sudo，不会清空 `~/.tokei`。
+
+| 输出或情况 | Agent 应如何处理 |
+| --- | --- |
+| `INSTALLED` 或 `CURRENT` | 已安装，或现有正式版相同或更新。默认继续等待 `RUNNING`。重复执行同一命令不会降级。 |
+| `RUNNING` | 返回版本号和安装位置，提示用户点击菜单栏图标。进程运行只说明启动成功，工具用量还取决于本地记录和读取权限。 |
+| 缺少 Python、只有虚拟环境或系统提示安装开发者工具 | 应用依次查找 `/opt/homebrew/bin/python3`、`/usr/local/bin/python3` 和 `/usr/bin/python3`。已有 Homebrew 且允许安装依赖时可执行 `brew install python` 后重试。否则说明需要安装 [Python 3](https://www.python.org/downloads/macos/)。 |
+| 原版 Tokei 正在运行 | 两版共用数据目录。先关闭原版开机启动并正常退出，再重试。不要强杀进程、删除旧账本或自行配置同步。 |
+| 已有旧版 Jack's Tokei | 运行中可用应用内更新，或正常退出后重试。替换成功后 `PREVIOUS` 指向旧副本。脚本遇到本地修订版、同名异常文件或多份安装会停止。 |
+| 下载失败或校验失败 | 检查网络能否访问 GitHub、raw.githubusercontent.com 和发布附件。重试仍失败时报告具体错误，不改用第三方镜像或跳过校验。 |
+| `BLOCKED`、退出码非零或启动未确认 | 保留已安装应用，按错误提示处理。若 macOS 拦截，请用户完成[首次打开授权](#首次打开受阻)，再运行同一命令核验。不要关闭 Gatekeeper 或移除隔离属性。 |
+
+## 手动安装
 
 1. 下载 [Jacks-Tokei.dmg](https://github.com/kkklBJ/tokei/releases/latest/download/Jacks-Tokei.dmg)。
 2. 如果已安装原版 Tokei，先关闭它的开机启动并退出。两版共用 `~/.tokei` 的账本和配置，同时运行可能互相覆盖数据。原版的更新检查不会切换到 Jack's Tokei。
