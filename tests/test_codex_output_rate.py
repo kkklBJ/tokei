@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -632,6 +633,7 @@ class CodexOutputRateTests(unittest.TestCase):
 
 
 class CodexOutputSeriesTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "Native Swift model runs on macOS")
     def test_swift_model_filter_weighted_request_speed_and_timing_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "codex-output-check"

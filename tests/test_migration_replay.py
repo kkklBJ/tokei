@@ -23,7 +23,10 @@ class ReplaySourceIdentityTests(unittest.TestCase):
             state = snapshot / "state"
             (state / "cache").mkdir(parents=True)
             (state / "ledger.json").write_text("{}")
-            (state / "config.json").write_text(json.dumps({"path": str(original / "logs")}))
+            sibling = str(root / "source-user-other" / "logs")
+            (state / "config.json").write_text(json.dumps({
+                "path": str(original / "logs"), "others": ["~/cache", sibling],
+            }))
             (state / "cache/scan_cache.json").write_text(json.dumps({
                 "deepseek_harness": {str(original / ".tokei/sample"): {}}
             }))
@@ -33,6 +36,7 @@ class ReplaySourceIdentityTests(unittest.TestCase):
             config = json.loads((home / ".tokei/config.json").read_text())
             cache = json.loads((home / ".tokei/cache/scan_cache.json").read_text())
             self.assertEqual(config["path"], str(home / "logs"))
+            self.assertEqual(config["others"], [str(home / "cache"), sibling])
             self.assertEqual(cache["deepseek_harness"], {str(home / ".tokei/sample"): {}})
 
     def test_relocated_path_keeps_logical_source_and_values(self):

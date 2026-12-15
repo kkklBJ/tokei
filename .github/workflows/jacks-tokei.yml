@@ -1,4 +1,4 @@
-name: Jack's Tokei macOS
+name: Release · macOS
 on:
   push:
     tags: ['v[0-9]*.[0-9]*.[0-9]*']
@@ -6,6 +6,26 @@ on:
 permissions:
   contents: read
 jobs:
+  verify-ci:
+    if: github.repository == 'kkklBJ/tokei' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Require successful main checks for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=100" > runs.json
+          jq -r '.workflow_runs[] | [.name, .status, .conclusion, .html_url] | @tsv' runs.json
+          jq -e '
+            [.workflow_runs[] | select(.path == ".github/workflows/core.yml" or
+              .path == ".github/workflows/macos.yml" or .path == ".github/workflows/windows.yml")]
+            | group_by(.path) | map(max_by(.run_number))
+            | any(.path == ".github/workflows/core.yml") and any(.path == ".github/workflows/macos.yml")
+              and all(.status == "completed" and .conclusion == "success")
+          ' runs.json || { echo "::error::Missing, pending or failed main checks for $GITHUB_SHA"; exit 1; }
+
   build:
     if: github.repository == 'kkklBJ/tokei'
     runs-on: macos-15-intel
@@ -42,7 +62,7 @@ jobs:
             Tokei/release-notes.md
           if-no-files-found: error
   publish:
-    needs: build
+    needs: [verify-ci, build]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:

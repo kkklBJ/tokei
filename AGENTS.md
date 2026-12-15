@@ -28,4 +28,4 @@
 TZ=Asia/Shanghai TOKEI_LOCAL_BUILD=1 bash Tokei/package.sh
 ```
 
-**只有用户明确确认本次发版后，才可修改 `releaseTag`、创建或推送版本标签、发布 Release。** 安装、同步代码或测试通过均不构成授权。推送 `vX.Y.Z` 标签会自动发布，按[版本与发布](DEVELOPMENT.md#版本与发布)执行，勿运行原版 `release.sh`。
+**只有用户明确确认本次发版后，才可修改 `releaseTag`、创建或推送版本标签、发布 Release。** 安装、同步代码或测试通过均不构成授权。先核对同一发布提交的 Core、macOS 和已触发的 Windows 检查，全部通过后才能推标签。推送 `vX.Y.Z` 标签会自动发布，按[版本与发布](DEVELOPMENT.md#版本与发布)执行，勿运行原版 `release.sh`。

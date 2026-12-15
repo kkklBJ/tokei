@@ -152,9 +152,17 @@ def prepare(snapshot, case, group, source_home=None):
         for tool in list(cache):
             if tool not in ('codex','deepseek_harness'):
                 cache[tool] = remap(cache[tool])
-    old_dsh = str(source_home / '.tokei') + '/'
+    def relocate(value, origin, destination):
+        try:
+            relative = Path(value).relative_to(origin)
+        except ValueError:
+            return value
+        if '..' in relative.parts:
+            raise ValueError('snapshot path escapes its home')
+        return str(destination / relative)
+
     cache['deepseek_harness'] = {
-        str(state/p.split(old_dsh, 1)[1]) if p.startswith(old_dsh) else p: entry
+        relocate(p, source_home / '.tokei', state): entry
         for p, entry in cache.get('deepseek_harness', {}).items()}
     relocated = remap_ledger_source_paths(state, all_paths)
     print(json.dumps({'relocated_path_source_identities': relocated}), flush=True)
@@ -167,10 +175,7 @@ def prepare(snapshot, case, group, source_home=None):
         if isinstance(value, list):
             return [isolated_settings(item) for item in value]
         if isinstance(value, str):
-            if value == '~': return str(home)
-            if value.startswith('~/'): return str(home/value[2:])
-            if value.startswith(str(source_home) + '/'):
-                return str(home/Path(value).relative_to(source_home))
+            return relocate(value, '~' if value.startswith('~') else source_home, home)
         return value
     config = isolated_settings(config)
     config['auto_pricing_enabled'] = False

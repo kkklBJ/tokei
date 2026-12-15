@@ -1,0 +1,27 @@
+name: CI · Core
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  full-suite:
+    uses: ./.github/workflows/suite.yml
+    with:
+      runner: ubuntu-latest
+
+  stdlib-zstd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Exercise the standard library compression backend
+        env:
+          PYTHONPATH: tests
+        run: |
+          python -m unittest test_codex_zstd_regressions test_codex_zstd_rollout \
+            test_openclaw_tasks test_openclaw_zstd_limits test_output_rate_snapshot

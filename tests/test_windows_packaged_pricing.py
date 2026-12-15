@@ -28,6 +28,9 @@ class WindowsPackagedPricingTests(unittest.TestCase):
             collector_dir = bundle / "collector"
             overrides_path = collector_dir / "pricing_overrides.json"
             overrides = json.loads(overrides_path.read_text(encoding="utf-8")) if overrides_path.exists() else {}
+            self.assertEqual(overrides, expected)
+            # The shipped legacy override must yield to Standard even offline.
+            expected["models"]["openai/gpt-5.6-sol"] = {"in": 5.0, "out": 30.0, "cache_read": 0.5}
             models, aliases = USAGE._merge_pricing_overrides(overrides, official={})
             catalog = json.loads((collector_dir / "pricing.json").read_text(encoding="utf-8"))["models"]
             with mock.patch.object(USAGE, "_OV_MODELS", models), \

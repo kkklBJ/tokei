@@ -23,6 +23,11 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 SWIFT = ROOT / "tests/swift"
 BRIDGE = "Tokei/Sources/GrokBotBridge/GrokBotQuotaBridge.swift"
+# Upstream revisions reachable from main, independent of the fork's release tags.
+BASELINES = {
+    "v1.0.47": "6116c6bdd747293cc856b665160a2d507ef9fdb3",
+    "v1.0.48": "d4054e40416781a41a61fb7a4182738aece509db",
+}
 OPT_IN = (sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS") == "true"
           and os.environ.get("TOKEI_RUN_REAL_KEYCHAIN_TESTS") == "1")
 
@@ -68,8 +73,9 @@ class GrokBotRealKeychainTests(unittest.TestCase):
         self.compile(resolver, [ROOT / "Tokei/Sources/Tokei/GrokBotHelperManager.swift",
                                SWIFT / "GrokBotRealKeychainResolver.swift"])
         helpers = {}
-        for version in ["v1.0.47", "v1.0.48", "current"]:
-            source = (ROOT / BRIDGE).read_text() if version == "current" else self.command(["git", "show", f"{version}:{BRIDGE}"])
+        for version in [*BASELINES, "current"]:
+            source = (ROOT / BRIDGE).read_text() if version == "current" else self.command([
+                "git", "-C", ROOT, "show", f"{BASELINES[version]}:{BRIDGE}"])
             self.report.setdefault("bridge_source_sha256", {})[version] = hashlib.sha256(source.encode()).hexdigest()
             if version != "current":
                 original = "let status = SecItemCopyMatching(query as CFDictionary, &item)"

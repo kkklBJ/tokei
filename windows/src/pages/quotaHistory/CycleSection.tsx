@@ -107,7 +107,7 @@ function CycleCard({ cycle }: { cycle: QuotaCycle }) {
         <Spacer />
         {projected != null && (
           <VStack gap={2} style={{ alignItems: "flex-end" }}>
-            <span style={{ fontSize: fs(9.5), color: T.tertiary, whiteSpace: "nowrap" }}>{L("照这个用法，整个周期约")}</span>
+            <span style={{ fontSize: fs(9.5), color: T.tertiary, whiteSpace: "nowrap" }}>{L("周额度预估")}</span>
             <span style={{ fontSize: fs(17), fontWeight: 700, fontFamily: ROUNDED, color: T.secondary, whiteSpace: "nowrap" }}>
               {Fmt.human(projected)}
             </span>

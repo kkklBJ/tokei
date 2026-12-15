@@ -1,0 +1,40 @@
+name: Shared regression suite
+on:
+  workflow_call:
+    inputs:
+      runner:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Collector smoke test before installing dependencies
+        run: python -m unittest tests.test_cross_platform_smoke -v
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          check-latest: true
+          cache: pnpm
+          cache-dependency-path: windows/pnpm-lock.yaml
+      - name: Install frontend test dependencies
+        working-directory: windows
+        run: pnpm install --frozen-lockfile
+      - name: Install crypto and compression test dependencies
+        run: python -m pip install cryptography==50.0.1 zstandard==0.25.0
+      - name: Full test suite
+        env:
+          PYTHONUTF8: "1"
+        run: python -m unittest discover -s tests
+      - name: Shared quota observer tests
+        run: node --test tests/test_doubaowork_quota_js.cjs

@@ -24,8 +24,9 @@ class DoubaoWorkModelTests(unittest.TestCase):
                             *map(str, sources), "-o", str(binary)], cwd=ROOT, check=True,
                            capture_output=True, text=True, timeout=180)
             image = Path(tmp) / "card.png"
-            result = subprocess.run([str(binary), str(image)], cwd=ROOT, check=True,
-                                    capture_output=True, text=True, timeout=30)
+            result = subprocess.run([str(binary), str(image)], cwd=ROOT, capture_output=True,
+                                    text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Doubao Work decoding, sync union, zero-period sharing and native PNG checks passed", result.stdout)
             self.assertEqual(image.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
 

@@ -33,7 +33,8 @@ class DesktopInstallTests(unittest.TestCase):
             run.assert_not_called()
 
     def test_conflicting_app_blocks_launch(self):
-        with patch.object(installer, "run", return_value="/Applications/Tokei.app/Contents/MacOS/Tokei\n"):
+        with patch.object(installer.os, "getuid", return_value=501, create=True), \
+                patch.object(installer, "run", return_value="/Applications/Tokei.app/Contents/MacOS/Tokei\n"):
             with self.assertRaises(installer.Blocked):
                 installer.running(self.app)
 

@@ -1,118 +1,30 @@
-name: Windows
-
+name: CI · Windows
 on:
   push:
     branches: [main]
     paths:
-      - "usage.30s.py"
-      - "doubaowork-quota.js"
-      - "pricing.json"
-      - "Tokei/**"
-      - "tests/**"
       - "windows/**"
+      - "tests/test_windows*"
       - ".github/workflows/windows.yml"
+      - ".github/workflows/suite.yml"
   pull_request:
     paths:
-      - "usage.30s.py"
-      - "doubaowork-quota.js"
-      - "pricing.json"
-      - "Tokei/**"
-      - "tests/**"
       - "windows/**"
+      - "tests/test_windows*"
       - ".github/workflows/windows.yml"
+      - ".github/workflows/suite.yml"
   workflow_dispatch:
-
+permissions:
+  contents: read
 jobs:
-  collector:
-    name: Collector (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      # 采集脚本在干净的临时 HOME 里跑一遍所有入口：这是 Windows 版能用的底线。
-      - name: Cross-platform smoke test
-        run: python -m unittest tests.test_cross_platform_smoke -v
-      - name: Windows privacy and credentials tests
-        run: |
-          python -m pip install cryptography==50.0.1
-          python -m unittest tests.test_windows_native_bridge tests.test_windows_native_collector tests.test_windows_startup.StartupCollectorTests -v
-
-  # 通用测试在三个平台执行；Swift/AppKit 检查只在 macOS 执行。
-  # 全量测试失败会阻止 Windows 安装包构建。
   full-suite:
-    name: Full test suite (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          check-latest: true
-          cache: pnpm
-          cache-dependency-path: windows/pnpm-lock.yaml
-      - name: Install frontend test dependencies
-        working-directory: windows
-        run: pnpm install --frozen-lockfile
-      - name: Install crypto test dependency
-        run: python -m pip install cryptography==50.0.1
-      - name: Full test suite
-        env:
-          PYTHONUTF8: "1"
-        run: python -m unittest discover -s tests
-      - name: Shared quota observer tests
-        run: node --test tests/test_doubaowork_quota_js.cjs
-
-  keychain-compatibility:
-    name: Keychain upgrade (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-15-intel, macos-26]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install synthetic credential test dependency
-        run: python -m pip install cryptography==50.0.1
-      - name: Real Keychain ACL upgrade and no-prompt acceptance
-        env:
-          TOKEI_RUN_REAL_KEYCHAIN_TESTS: "1"
-          TOKEI_KEYCHAIN_SOAK_SECONDS: "620"
-          TOKEI_KEYCHAIN_REPORT_DIR: ${{ runner.temp }}/tokei-keychain-results
-        run: python -m unittest tests.test_grok_bot_real_keychain -v
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: grok-keychain-${{ matrix.os }}
-          path: ${{ runner.temp }}/tokei-keychain-results
-          if-no-files-found: error
-          retention-days: 7
+    uses: ./.github/workflows/suite.yml
+    with:
+      runner: windows-latest
 
   app:
     name: App installer (windows-latest)
-    needs: [collector, full-suite, keychain-compatibility]
+    needs: [full-suite]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -162,6 +74,10 @@ jobs:
       - name: Install frontend dependencies
         working-directory: windows
         run: pnpm install --frozen-lockfile
+
+      - name: Frontend regressions
+        working-directory: windows
+        run: pnpm test
 
       - name: Native window and privacy tests
         working-directory: windows/src-tauri

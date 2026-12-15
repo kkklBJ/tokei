@@ -1,0 +1,56 @@
+name: CI · macOS
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      extended:
+        description: Also test Keychain on Apple Silicon (macOS 15 and 26)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  full-suite:
+    uses: ./.github/workflows/suite.yml
+    with:
+      runner: macos-15-intel
+
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift build --package-path Tokei -c release --product Tokei
+
+  keychain-compatibility:
+    name: Keychain upgrade (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.extended && '["macos-15-intel","macos-15","macos-26"]' || '["macos-15-intel"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install synthetic credential test dependency
+        run: python -m pip install cryptography==50.0.1
+      - name: Real Keychain ACL upgrade and no-prompt acceptance
+        env:
+          TOKEI_RUN_REAL_KEYCHAIN_TESTS: "1"
+          TOKEI_KEYCHAIN_SOAK_SECONDS: "620"
+          TOKEI_KEYCHAIN_REPORT_DIR: ${{ runner.temp }}/tokei-keychain-results
+        run: python -m unittest tests.test_grok_bot_real_keychain -v
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: grok-keychain-${{ matrix.os }}
+          path: ${{ runner.temp }}/tokei-keychain-results
+          if-no-files-found: error
+          retention-days: 7
