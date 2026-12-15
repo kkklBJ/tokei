@@ -2,17 +2,72 @@ name: CI · Core
 on:
   push:
     branches: [main]
+    paths:
+      - '*.py'
+      - '*.js'
+      - 'pricing*.json'
+      - 'scripts/**/*.py'
+      - 'tests/**'
+      - '!tests/swift/**'
+      - '!tests/test_windows*'
+      - '!tests/**/*.md'
+      - 'Tokei/Sources/Tokei/Updater.swift'
+      - '.github/workflows/core.yml'
+      - '.github/workflows/suite.yml'
+      - '.github/workflows/jacks-tokei.yml'
   pull_request:
+    paths:
+      - '*.py'
+      - '*.js'
+      - 'pricing*.json'
+      - 'scripts/**/*.py'
+      - 'tests/**'
+      - '!tests/swift/**'
+      - '!tests/test_windows*'
+      - '!tests/**/*.md'
+      - 'Tokei/Sources/Tokei/Updater.swift'
+      - '.github/workflows/core.yml'
+      - '.github/workflows/suite.yml'
+      - '.github/workflows/jacks-tokei.yml'
+  workflow_call:
+    inputs:
+      full:
+        required: true
+        type: boolean
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run full regression
+        type: boolean
+        default: true
 permissions:
   contents: read
 jobs:
+  quick:
+    if: ${{ !inputs.full }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Collector, pricing, ledger and quota
+        env:
+          PYTHONPATH: tests
+        run: |
+          python -m unittest test_cross_platform_smoke test_auto_pricing test_pricing_cache \
+            test_ledger_writes test_codex_limits test_quota_cycles test_install_macos test_packaging
+      - run: node --test tests/test_doubaowork_quota_js.cjs
+
   full-suite:
+    if: inputs.full
     uses: ./.github/workflows/suite.yml
     with:
       runner: ubuntu-latest
 
   stdlib-zstd:
+    if: inputs.full
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

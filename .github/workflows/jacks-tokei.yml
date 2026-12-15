@@ -20,11 +20,23 @@ jobs:
           jq -r '.workflow_runs[] | [.name, .status, .conclusion, .html_url] | @tsv' runs.json
           jq -e '
             [.workflow_runs[] | select(.path == ".github/workflows/core.yml" or
-              .path == ".github/workflows/macos.yml" or .path == ".github/workflows/windows.yml")]
+              .path == ".github/workflows/macos.yml")]
             | group_by(.path) | map(max_by(.run_number))
             | any(.path == ".github/workflows/core.yml") and any(.path == ".github/workflows/macos.yml")
               and all(.status == "completed" and .conclusion == "success")
           ' runs.json || { echo "::error::Missing, pending or failed main checks for $GITHUB_SHA"; exit 1; }
+
+  core-regression:
+    if: github.repository == 'kkklBJ/tokei'
+    uses: ./.github/workflows/core.yml
+    with:
+      full: true
+
+  macos-regression:
+    if: github.repository == 'kkklBJ/tokei'
+    uses: ./.github/workflows/macos.yml
+    with:
+      full: true
 
   build:
     if: github.repository == 'kkklBJ/tokei'
@@ -34,15 +46,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify tag and run focused regressions
-        run: |
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            grep -Fq "static let releaseTag = \"$GITHUB_REF_NAME\"" Tokei/Sources/Tokei/Updater.swift
-          fi
-          PYTHONPATH=tests python3 -m unittest test_updater_security test_quota_cycles test_quota_detail_model test_localization test_packaging \
-            test_auto_pricing test_pricing_cache test_codex_reserve test_gemini_usage \
-            test_usage_card_sorting.UsageCardSortingTests.test_native_card_ordering \
-            test_quota_history.QuotaHistoryTests.test_minute_aggregation_activity_and_retention
+      - name: Verify tag
+        if: github.ref_type == 'tag'
+        run: grep -Fq "static let releaseTag = \"$GITHUB_REF_NAME\"" Tokei/Sources/Tokei/Updater.swift
       - name: Build universal DMG
         run: TOKEI_CODESIGN_IDENTITY=- bash Tokei/package.sh
       - name: Prepare release notes
@@ -62,7 +68,7 @@ jobs:
             Tokei/release-notes.md
           if-no-files-found: error
   publish:
-    needs: [verify-ci, build]
+    needs: [verify-ci, core-regression, macos-regression, build]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:

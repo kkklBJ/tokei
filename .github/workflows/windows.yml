@@ -1,18 +1,5 @@
 name: CI · Windows
 on:
-  push:
-    branches: [main]
-    paths:
-      - "windows/**"
-      - "tests/test_windows*"
-      - ".github/workflows/windows.yml"
-      - ".github/workflows/suite.yml"
-  pull_request:
-    paths:
-      - "windows/**"
-      - "tests/test_windows*"
-      - ".github/workflows/windows.yml"
-      - ".github/workflows/suite.yml"
   workflow_dispatch:
 permissions:
   contents: read

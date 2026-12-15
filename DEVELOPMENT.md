@@ -48,9 +48,18 @@ PYTHONPATH=tests python3 -m unittest test_updater_security test_packaging
 
 ### 持续集成
 
-- 推送到 main 或提交 PR 时，Core 在 Linux 上运行采集器冒烟、全量 Python 和共享 JS 测试。macOS 在 Intel 上运行同一套测试、Swift 编译和独立临时钥匙串升级验收。手动运行 macOS 并勾选 extended 可改用 Apple Silicon 跑全套测试，并加测 macOS 15 和 26 的钥匙串。
+日常推送到 main 和 PR 按改动范围触发检查。纯文档修改不触发应用回归。
+
+| 改动 | 自动检查 |
+| --- | --- |
+| 采集器、价格、共享脚本和测试 | Core 快测覆盖采集、价格、账本、额度、安装、打包和共享 JS，无需安装前端依赖 |
+| macOS 源码、资源和 Swift 测试 | Debug 编译应用。修改发布版本所在的 Updater.swift 也会触发 Core 快测 |
+| Grok Bot 凭据辅助程序、钥匙串、打包脚本或相关采集逻辑 | 额外运行 620 秒临时钥匙串升级验收 |
+| Windows | 仅在 Actions 手动运行 CI · Windows，包含全量测试、前端、Rust 和安装包 |
+
+在 Actions 手动运行 Core 或 macOS 时，默认勾选 full 进行完整回归。macOS 勾选 extended 可改用 Apple Silicon 跑全套测试，并加测 macOS 15 和 26 的钥匙串。
+
 - 仅当 GitHub 托管 Intel 主机触发[已知 Metal 断言](https://github.com/actions/runner-images/issues/15251)时，相关渲染用例标为跳过并写入任务摘要。发布前必须在实体 Mac 对同一提交执行 `PYTHONPATH=tests python3 -m unittest test_usage_summary test_doubaowork_model test_quota_history.QuotaHistoryTests.test_range_switch_does_not_show_old_curve_during_animation`，确认三项均通过且没有跳过。
-- Windows 目录、Windows 专项测试或 Windows 与共享测试工作流有改动时，自动验证 Windows 全量测试、前端、Rust 和安装包。共享采集器变更涉及 Windows 时，可在 Actions 手动运行 CI · Windows。
 - 本地完整回归使用 Python 3.12 虚拟环境，安装 `cryptography==50.0.1 zstandard==0.25.0`，在 windows 目录执行 `pnpm install --frozen-lockfile` 和 `pnpm test`，回根目录执行 `python -m unittest discover -s tests` 和 `node --test tests/test_doubaowork_quota_js.cjs`。真实钥匙串验收只在一次性 CI 主机运行。
 
 ### 统计与历史数据
@@ -82,6 +91,6 @@ PYTHONPATH=tests python3 -m unittest test_updater_security test_packaging
 | 一批新功能 | 递增次版本号，补丁号归零 | `1.1.2 → 1.2.0` |
 | 重大不兼容变更 | 单独确认后递增主版本号 | `1.2.0 → 2.0.0` |
 
-1. 核对 `origin`、`main`、已有标签和 Release，避免重复发布。修改 [Updater.releaseTag](Tokei/Sources/Tokei/Updater.swift) 为 `vX.Y.Z`，核对本次提交范围并运行[工作流](.github/workflows/jacks-tokei.yml)中的回归测试。
-2. 将发布提交同步到 `origin/main`，等待同一提交的 Core、macOS 及已触发的 Windows 检查全部通过，逐项核查失败原因，再在该提交上创建同名标签。发布工作流会复查该提交的 main 推送结果，缺少必需结果、仍在运行或失败时阻止发布。**向 origin 推送该标签会自动发布**，仅推送本次标签。手动运行工作流只生成测试包。根目录的 `release.sh` 面向原版发布渠道，勿用于 Jack's Tokei。
+1. 核对 `origin`、`main`、已有标签和 Release，避免重复发布。修改 [Updater.releaseTag](Tokei/Sources/Tokei/Updater.swift) 为 `vX.Y.Z`，核对本次提交范围并按[持续集成](#持续集成)完成真机渲染复测。
+2. 将发布提交同步到 `origin/main`，等待同一提交的 Core 快测和 macOS 检查全部通过，逐项核查失败原因，再在该提交上创建同名标签。[发布工作流](.github/workflows/jacks-tokei.yml)复查同一提交的 main 检查，并行运行 Linux 与 macOS 全量回归、Python 3.14 压缩测试、钥匙串升级验收及通用包构建。所有必需任务通过才能发布，Windows 不参与。**向 origin 推送该标签会自动发布**，仅推送本次标签。手动运行工作流只生成测试包。根目录的 `release.sh` 面向原版发布渠道，勿用于 Jack's Tokei。
 3. 等待构建和发布任务完成，核对 [Releases](https://github.com/kkklBJ/tokei/releases) 中的标签、通用包 `Jacks-Tokei.dmg` 和 `latest.json`。下载并试装，确认更新元数据指向同一版本并匹配安装包，验证旧正式版能发现更新。
