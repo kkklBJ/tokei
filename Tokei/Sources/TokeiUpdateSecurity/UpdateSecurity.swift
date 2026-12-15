@@ -205,8 +205,14 @@ public enum UpdateSecurity {
     }
 
     public static func isAllowedMetadataURL(_ url: URL) -> Bool {
-        isAllowedHTTPSURL(url, hosts: metadataHosts) &&
-            url.absoluteString == "https://api.github.com/repos/kkklBJ/tokei/releases/latest"
+        (isAllowedHTTPSURL(url, hosts: metadataHosts) &&
+            url.absoluteString == "https://api.github.com/repos/kkklBJ/tokei/releases/latest") ||
+            url.absoluteString == "https://github.com/kkklBJ/tokei/releases/latest/download/latest.json"
+    }
+
+    public static func isAllowedMetadataResponseURL(_ url: URL) -> Bool {
+        isAllowedMetadataURL(url) || isAllowedHTTPSURL(url, hosts: downloadRedirectHosts) ||
+            url.absoluteString.range(of: #"^https://github[.]com/kkklBJ/tokei/releases/download/v[0-9]+[.][0-9]+[.][0-9]+/latest[.]json$"#, options: .regularExpression) != nil
     }
 
     public static func isAllowedDownloadSourceURL(_ url: URL) -> Bool {

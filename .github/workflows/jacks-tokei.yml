@@ -8,7 +8,7 @@ permissions:
 jobs:
   build:
     if: github.repository == 'kkklBJ/tokei'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -25,7 +25,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: macOS
-          path: Tokei/Jacks-Tokei.dmg*
+          path: |
+            Tokei/Jacks-Tokei.dmg*
+            Tokei/latest.json
           if-no-files-found: error
   publish:
     needs: build
@@ -42,6 +44,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum -c Jacks-Tokei.dmg.sha256
-          gh release create "$GITHUB_REF_NAME" Jacks-Tokei.dmg Jacks-Tokei.dmg.sha256 \
+          gh release create "$GITHUB_REF_NAME" Jacks-Tokei.dmg Jacks-Tokei.dmg.sha256 latest.json \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Jack's Tokei $GITHUB_REF_NAME" \
             --notes "macOS 13+ · Apple Silicon + Intel · Python 3。使用临时签名，未公证。请先退出原版 Tokei。[安装说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/INSTALL.md)"

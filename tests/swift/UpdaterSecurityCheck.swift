@@ -45,6 +45,15 @@ private enum UpdaterSecurityCheck {
         try expect(!UpdateSecurity.isAllowedDownloadSourceURL(
             try url("https://github.com/cclank/tokei/releases/download/v1.0.14/Jacks-Tokei.dmg")
         ), "other forks must be rejected")
+        try expect(UpdateSecurity.isAllowedMetadataURL(
+            try url("https://github.com/kkklBJ/tokei/releases/latest/download/latest.json")
+        ), "fallback metadata endpoint")
+        try expect(UpdateSecurity.isAllowedMetadataResponseURL(
+            try url("https://github.com/kkklBJ/tokei/releases/download/v1.0.1/latest.json")
+        ), "versioned redirect")
+        try expect(!UpdateSecurity.isAllowedMetadataResponseURL(
+            try url("https://github.com/cclank/tokei/releases/download/v1.0.1/latest.json")
+        ), "another repository must not provide the manifest")
         let githubJSON: [String: Any] = [
             "tag_name": "v1.0.14",
             "url": "https://api.github.com/repos/kkklBJ/tokei/releases/1",

@@ -16,13 +16,14 @@ final class Updater: NSObject, ObservableObject, URLSessionDownloadDelegate {
         }
     }
 
-    static let releaseTag = "v1.0.0"
+    static let releaseTag = "v1.0.1"
     static let isLocalBuild = Bundle.main.object(forInfoDictionaryKey: "TokeiLocalBuild") as? Bool ?? false
     static let automaticCheckInterval: TimeInterval = 6 * 3600
     @Published var state: State = .idle
 
     private let apiURLs = [
         URL(string: "https://api.github.com/repos/kkklBJ/tokei/releases/latest")!,
+        URL(string: "https://github.com/kkklBJ/tokei/releases/latest/download/latest.json")!,
     ]
     private var downloadTask: URLSessionDownloadTask?
     private var expectedSHA256: String?
@@ -54,7 +55,7 @@ final class Updater: NSObject, ObservableObject, URLSessionDownloadDelegate {
     }
 
     private func tryCheck(index: Int) {
-        guard index < apiURLs.count else {
+        guard !sawValidMetadata, index < apiURLs.count else {
             if let release = UpdateSecurity.newestRelease(
                 in: checkedReleases,
                 newerThan: Self.releaseTag
@@ -82,7 +83,7 @@ final class Updater: NSObject, ObservableObject, URLSessionDownloadDelegate {
                 guard let http = response as? HTTPURLResponse,
                       (200..<300).contains(http.statusCode),
                       let responseURL = http.url,
-                      UpdateSecurity.isAllowedMetadataURL(responseURL),
+                      UpdateSecurity.isAllowedMetadataResponseURL(responseURL),
                       let data = data,
                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let tag = UpdateSecurity.releaseTag(from: json) else {
@@ -193,7 +194,7 @@ final class Updater: NSObject, ObservableObject, URLSessionDownloadDelegate {
         let isDownload = task.taskIdentifier == downloadTask?.taskIdentifier
         let isAllowed = isDownload
             ? UpdateSecurity.isAllowedDownloadResponseURL(redirectURL)
-            : UpdateSecurity.isAllowedMetadataURL(redirectURL)
+            : UpdateSecurity.isAllowedMetadataResponseURL(redirectURL)
         if !isAllowed, isDownload {
             failDownload(L("更新地址不受信任"))
         }
