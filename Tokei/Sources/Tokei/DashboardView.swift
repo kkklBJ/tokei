@@ -5,6 +5,8 @@ struct DailyCost: Codable, Identifiable {
     var claude: Double
     var codex: Double
     var codex_reserve: Double? = nil
+    var copilot: Double? = nil
+    var copilot_tokens: Int? = nil
     var grok: Double?
     var pi: Double = 0
     var prime_agent: Double?
@@ -145,6 +147,10 @@ struct HeatDetailCard: View {
                     HeatToolCell(name: "Luna Reserve", tint: Theme.codex,
                                  tokens: reserveTokens, cost: day.codex_reserve ?? 0)
                 }
+                if let tokens = day.copilot_tokens, let cost = day.copilot, tokens > 0 || cost > 0 {
+                    HeatToolCell(name: "GitHub Copilot", tint: Theme.copilot,
+                                 tokens: tokens, cost: cost)
+                }
                 HeatToolCell(name: "Pi", tint: Theme.pi,
                              tokens: day.p_in + day.p_out + day.p_cr + day.p_cw + day.p_reason,
                              cost: day.pi)
@@ -246,6 +252,7 @@ final class DashboardRepository: ObservableObject {
     static let shared = DashboardRepository()
 
     @Published private(set) var payloads: [String: DashboardPayload] = [:]
+    @Published private(set) var failedPeriods: Set<String> = []
     private var loadedAt: [String: Date] = [:]
     private var inFlight: Set<String> = []
     private var forcedReloadPending: Set<String> = []
@@ -268,6 +275,7 @@ final class DashboardRepository: ObservableObject {
             if force { forcedReloadPending.insert(key) }
             return
         }
+        if failedPeriods.contains(key) { failedPeriods.remove(key) }
 
         DispatchQueue.global(qos: .utility).async {
             let result = DataLoader.runScriptRaw(
@@ -284,6 +292,8 @@ final class DashboardRepository: ObservableObject {
                     self.loadedAt[key] = Date()
                     self.payloads[key] = payload
                 } else {
+                    self.loadedAt.removeValue(forKey: key)
+                    self.failedPeriods.insert(key)
                     fputs("Tokei dashboard failed: exit=\(result.exitCode) timeout=\(result.timedOut)\n", stderr)
                 }
                 if shouldReload { self.load(period, force: true) }
@@ -319,7 +329,15 @@ struct DashboardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if loading {
+            let failed = dashboardRepository.failedPeriods.contains(wrappedPeriod.rawValue)
+            if failed {
+                HStack {
+                    Text(L("加载失败"))
+                    Button(L("重试")) { dashboardRepository.load(wrappedPeriod, force: true) }
+                }
+                .controlSize(.small)
+            }
+            if loading && !failed {
                 HStack { Spacer(); ProgressView().controlSize(.small); Spacer() }
                     .frame(height: 200)
             } else {
@@ -917,10 +935,16 @@ struct DashboardView: View {
     }
 
     static func mergeDaily(_ lhs: DailyCost, _ rhs: DailyCost) -> DailyCost {
-        DailyCost(date: lhs.date,
+        func sumKnown<T: AdditiveArithmetic>(_ a: T?, _ b: T?) -> T? {
+            guard let a else { return b }
+            return a + (b ?? .zero)
+        }
+        return DailyCost(date: lhs.date,
                   claude: lhs.claude + rhs.claude,
                   codex: lhs.codex + rhs.codex,
                   codex_reserve: (lhs.codex_reserve ?? 0) + (rhs.codex_reserve ?? 0),
+                  copilot: sumKnown(lhs.copilot, rhs.copilot),
+                  copilot_tokens: sumKnown(lhs.copilot_tokens, rhs.copilot_tokens),
                   grok: (lhs.grok ?? 0) + (rhs.grok ?? 0),
                   pi: lhs.pi + rhs.pi,
                   workbuddy: (lhs.workbuddy ?? 0) + (rhs.workbuddy ?? 0),

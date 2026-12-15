@@ -2,6 +2,31 @@ import SwiftUI
 import AppKit
 import TokeiUpdateSecurity
 
+private struct ToolDetailsStyle: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                configuration.isExpanded.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: Theme.fontSize(9), weight: .semibold))
+                        .frame(width: 10)
+                        .accessibilityHidden(true)
+                    configuration.label
+                }
+                .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(configuration.isExpanded ? L("已展开") : L("已折叠"))
+            if configuration.isExpanded {
+                configuration.content
+            }
+        }
+    }
+}
+
 struct PanelView: View {
     @ObservedObject var store: Store
     @ObservedObject var layout: PanelLayoutContext = PanelLayoutContext()
@@ -173,11 +198,6 @@ struct PanelView: View {
         layout.contentSize.height
     }
 
-    private var projectPanelHeight: CGFloat {
-        let visibleRows = min(trailProjects?.count ?? 5, 7)
-        return min(maxPanelHeight, min(720, max(360, 150 + CGFloat(visibleRows) * 84)))
-    }
-
     private var debugSummary: String {
         guard !debugOutput.isEmpty else { return "" }
         let lines = debugOutput.components(separatedBy: .newlines)
@@ -202,7 +222,7 @@ struct PanelView: View {
             if scrollable {
                 if mode == .projects {
                     projectPanelContent
-                        .frame(width: w, height: projectPanelHeight)
+                        .frame(width: w, height: maxPanelHeight)
                         .background(Theme.bg)
                         .background(VisualEffect())
                         .environment(\.colorScheme, .dark)
@@ -815,6 +835,7 @@ struct PanelView: View {
                 DisclosureGroup(L("模型、性能与额度明细")) {
                     item.makeContent().padding(.top, 8)
                 }
+                .disclosureGroupStyle(ToolDetailsStyle())
                 .font(.system(size: Theme.fontSize(11), weight: .medium))
             }
         }
@@ -924,8 +945,9 @@ struct PanelView: View {
                              tint: Theme.codex, stale: x.p5_stale == true)
                 }
                 DisclosureGroup(L("模型、性能与额度明细"), isExpanded: $expandCodex) {
-                    if expandCodex { codexBlock(x, x.ranges.today, detailsOnly: true).padding(.top, 8) }
+                    codexBlock(x, x.ranges.today, detailsOnly: true).padding(.top, 8)
                 }
+                .disclosureGroupStyle(ToolDetailsStyle())
                 .font(.system(size: Theme.fontSize(11), weight: .medium))
                 .foregroundStyle(Theme.tSecondary)
             }
@@ -3175,15 +3197,18 @@ struct PanelView: View {
                     .font(.system(size: Theme.fontSize(9), weight: .bold))
                     .foregroundStyle(Theme.claude)
             }
-        case .failed:
-            Button { updater.checkForUpdate(userInitiated: true) } label: {
+        case .failed(let message):
+            Button {
+                if updater.offersPersonalInstall { mode = .settings }
+                else { updater.checkForUpdate(userInitiated: true) }
+            } label: {
                 Image(systemName: "exclamationmark.circle")
                     .font(.system(size: Theme.fontSize(11), weight: .medium))
                     .foregroundStyle(.red)
                     .frame(width: 26, height: 26)
             }
             .buttonStyle(.plain)
-            .tip(L("重试"))
+            .tip(message)
         default:
             EmptyView()
         }
@@ -3365,27 +3390,34 @@ struct PanelView: View {
     var settingsMenuBarSection: some View {
         settingsSection("menubar.rectangle", L("菜单栏")) {
             settingsStackedValue(L("样式")) {
-                Picker(L("菜单栏样式"), selection: $menuBarStyle) {
+                let picker = Picker(L("菜单栏样式"), selection: $menuBarStyle) {
                     ForEach(MenuBarStyle.allCases) { style in
                         Text(style.label).tag(style.rawValue)
                     }
                 }
                 .labelsHidden()
-                .pickerStyle(.segmented)
                 .controlSize(.mini)
-                .font(.system(size: Theme.fontSize(9), weight: .medium))
+                ViewThatFits(in: .horizontal) {
+                    picker.pickerStyle(.segmented)
+                        .font(.system(size: Theme.fontSize(9), weight: .medium))
+                        .fixedSize(horizontal: true, vertical: false)
+                    picker.pickerStyle(.menu)
+                }
                 .frame(width: settingsMenuPickerWidth)
             }
 
             settingsStackedValue(L("信息")) {
-                Picker(L("菜单栏信息量"), selection: $menuBarDensity) {
+                let picker = Picker(L("菜单栏信息量"), selection: $menuBarDensity) {
                     ForEach(MenuBarDensity.allCases) { density in
                         Text(density.label).tag(density.rawValue)
                     }
                 }
                 .labelsHidden()
-                .pickerStyle(.segmented)
                 .controlSize(.mini)
+                ViewThatFits(in: .horizontal) {
+                    picker.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
+                    picker.pickerStyle(.menu)
+                }
                 .frame(width: settingsMenuPickerWidth)
             }
 
@@ -3432,7 +3464,7 @@ struct PanelView: View {
 
     var settingsUpdateSection: some View {
         settingsSection("arrow.triangle.2.circlepath", L("版本与更新")) {
-            HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L("当前版本 %@", Self.displayVersion))
                         .font(.system(size: Theme.fontSize(10), weight: .medium))
@@ -3446,8 +3478,8 @@ struct PanelView: View {
                         .font(.system(size: Theme.fontSize(8.5)))
                         .foregroundStyle(Theme.tTertiary)
                 }
-                Spacer()
-                Group {
+                HStack {
+                    Spacer()
                     switch updater.state {
                     case .idle:
                         settingsActionButton(icon: "arrow.triangle.2.circlepath", title: L("检查更新")) {
@@ -3480,16 +3512,22 @@ struct PanelView: View {
                         .font(.system(size: Theme.fontSize(9), weight: .medium))
                         .foregroundStyle(Theme.tSecondary)
                     case .failed(let message):
-                        VStack(alignment: .trailing, spacing: 3) {
+                        if updater.offersPersonalInstall {
+                            settingsActionButton(icon: "arrow.down.circle", title: L("安装新版到 ~/Applications")) {
+                                updater.installForCurrentUser()
+                            }.tip(message)
+                        } else {
                             settingsActionButton(icon: "arrow.clockwise", title: L("重试")) {
                                 updater.checkForUpdate(userInitiated: true)
                             }
-                            Text(message)
-                                .font(.system(size: Theme.fontSize(8)))
-                                .foregroundStyle(.red.opacity(0.85))
-                                .lineLimit(2)
                         }
                     }
+                }
+                if case .failed(let message) = updater.state {
+                    Text(message)
+                        .font(.system(size: Theme.fontSize(9)))
+                        .foregroundStyle(.red.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(.horizontal, 10)
@@ -4463,10 +4501,15 @@ struct PanelView: View {
             .font(font)
             .foregroundStyle(Theme.tSecondary)
         case .failed(let message):
-            headerUpdateButton(L("重试"), icon: "exclamationmark.triangle.fill", tint: .orange) {
-                updater.checkForUpdate(userInitiated: true)
+            if updater.offersPersonalInstall {
+                headerUpdateButton(L("安装到个人目录"), icon: "arrow.down.circle", tint: .orange) {
+                    updater.installForCurrentUser()
+                }.tip(message)
+            } else {
+                headerUpdateButton(L("重试"), icon: "exclamationmark.triangle.fill", tint: .orange) {
+                    updater.checkForUpdate(userInitiated: true)
+                }.tip(message)
             }
-            .tip(message)
         }
     }
 
@@ -5344,17 +5387,20 @@ struct PanelView: View {
     }
 
     func settingsRow(_ name: String, tint: Color, isOn: Binding<Bool>) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             Circle().fill(tint.gradient).frame(width: 6, height: 6)
                 .shadow(color: tint.opacity(0.4), radius: 2)
-            Text(name)
-                .font(.system(size: Theme.fontSize(11), weight: .medium))
-                .foregroundStyle(Theme.tPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-                .allowsTightening(true)
-                .layoutPriority(1)
-            Spacer(minLength: 4)
+            ViewThatFits(in: .horizontal) {
+                Text(name)
+                    .font(.system(size: Theme.fontSize(11), weight: .medium))
+                    .fixedSize()
+                Text(name)
+                    .font(.system(size: Theme.fontSize(9.5), weight: .medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .allowsTightening(true)
+            }
+            .foregroundStyle(Theme.tPrimary)
+            .frame(maxWidth: .infinity, alignment: .leading)
             Toggle("", isOn: isOn)
                 .toggleStyle(.switch)
                 .controlSize(.mini)
@@ -5362,7 +5408,8 @@ struct PanelView: View {
                 .fixedSize()
         }
         .padding(.horizontal, 8)
-        .frame(height: 34)
+        .padding(.vertical, 4)
+        .frame(minHeight: 34)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(Color.primary.opacity(0.04))

@@ -34,6 +34,7 @@ private struct QuotaHistoryFrame {
     var latestRecovery: QuotaChangeEvent?
     /// 每天用了多少额度。取本机留着的全部快照（最多 7 天），不跟着上面的跨度走，
     /// 否则选 24h 时只剩今天和半个昨天。
+    var rate: QuotaConsumptionRate
     var daily: [QuotaDailyConsumption]
 }
 
@@ -94,7 +95,7 @@ struct QuotaHistoryView: View {
         let frame = makeFrame()
         Card(tint: tool.tint, liftsOnHover: false) {
             VStack(alignment: .leading, spacing: 10) {
-                summary(frame.projection)
+                summary(frame.projection, rate: frame.rate)
                 navigation(frame)
                 ZStack {
                     quotaChart(frame)
@@ -659,7 +660,7 @@ struct QuotaHistoryView: View {
         }
     }
 
-    private func summary(_ projection: QuotaHistoryProjection) -> some View {
+    private func summary(_ projection: QuotaHistoryProjection, rate: QuotaConsumptionRate) -> some View {
         return HStack(spacing: 13) {
             ForEach(projection.windowNames, id: \.self) { window in
                 let stale = projection.latestReadingAt[window].map {
@@ -681,8 +682,7 @@ struct QuotaHistoryView: View {
             }
             Spacer()
             if viewport.end == nil {
-                consumptionRateSummary(QuotaTrendCache.shared.analysis(
-                    points: history.points, tool: tool).rate)
+                consumptionRateSummary(rate)
             }
             if tool == .codex, let largest = projection.dropEvents.max(by: { $0.drop < $1.drop }) {
                 VStack(alignment: .trailing, spacing: 3) {
@@ -709,6 +709,14 @@ struct QuotaHistoryView: View {
                     .foregroundStyle(seriesColor(for: tool.weeklyWindow)) // l10n-ignore
                     .help(L("%@ → %@；按有效读数间的实际时长计算，包含空闲时间。", start.formatted(.dateTime.month().day().hour().minute()), end.formatted(.dateTime.month().day().hour().minute())))
                 Text(L("累计消耗 %@ 个百分点", String(format: "%.1f", consumed)))
+                    .font(.system(size: Theme.fontSize(8.5)))
+                    .foregroundStyle(Theme.tTertiary)
+            case let .estimated(perHour, consumed, seconds):
+                Text(L("约 %@ 个百分点/小时", String(format: "%.1f", perHour)))
+                    .font(.system(size: Theme.fontSize(12), weight: .semibold, design: .monospaced))
+                    .foregroundStyle(seriesColor(for: tool.weeklyWindow)) // l10n-ignore
+                    .help(L("累计消耗 %@ 个百分点", String(format: "%.1f", consumed)))
+                Text(L("有效观测 %@ 分钟", String(format: "%.1f", Double(seconds) / 60)))
                     .font(.system(size: Theme.fontSize(8.5)))
                     .foregroundStyle(Theme.tTertiary)
             case let .unavailable(reason):
@@ -847,6 +855,8 @@ struct QuotaHistoryView: View {
         let range = viewport.bounds(now: clock)
         let start = range.lowerBound
         let now = range.upperBound
+        // Only the chart bounds are rounded to the minute, never observation timestamps.
+        let analysis = QuotaTrendCache.shared.analysis(points: history.points, tool: tool)
         return QuotaHistoryFrame(
             now: now,
             start: start,
@@ -855,7 +865,8 @@ struct QuotaHistoryView: View {
                 tool: tool
             ),
             latestRecovery: expandedEvents && viewport.end == nil ? QuotaHistoryProjection.latestRecovery(from: history.points, tool: tool) : nil,
-            daily: QuotaTrendCache.shared.analysis(points: history.points, tool: tool, now: clock).daily
+            rate: analysis.rate,
+            daily: analysis.daily
         )
     }
 

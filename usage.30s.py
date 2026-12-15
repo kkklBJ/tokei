@@ -13700,6 +13700,37 @@ def scan_doubaowork(bounds, cache):
 # 只保留最终 message；异常中断时再用 usage chunk 兜底。
 # 7：经网关选路由组时按 replayState 里真正作答的模型归因。
 _DEEPSEEK_HARNESS_COST_VERSION = 8
+_DEEPSEEK_HARNESS_TIMING_VERSION = 1
+
+
+def _deepseek_harness_stream_timing(stream, timing, message_time):
+    """新版 Harness 把流事件收进最终消息。只读取计时，usage 仍由外层消息提供。"""
+    start = timing.get("start")
+    if start is None or not isinstance(stream, list):
+        return
+    first_payload = None
+    for event in stream:
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("type")
+        payload = kind in ("reasoning-chunks", "text-chunks", "tool-call-chunks")
+        moment = event.get("time0" if payload else "time")
+        if type(moment) not in (int, float) or not start <= moment <= message_time:
+            continue
+        if payload:
+            # time0 是首个增量的毫秒时间戳，dt 从第二个增量开始；block-start 可能早于输出。
+            if first_payload is None:
+                first_payload = moment
+            continue
+        chunk = event.get("chunk")
+        if kind != "chunk" or not isinstance(chunk, dict):
+            continue
+        if chunk.get("type") == "block-start":
+            timing.setdefault("first", moment)
+        elif chunk.get("type") == "finish":
+            timing.setdefault("end", moment)
+    if first_payload is not None and first_payload <= timing.get("end", message_time):
+        timing["first"] = first_payload
 
 
 def _deepseek_harness_usage_record(item, fallback_model="", fallback_provider="deepseek-official"):
@@ -13816,7 +13847,8 @@ def scan_deepseek_harness(bounds, cache):
             continue
         sig = f"{st.st_mtime_ns}:{st.st_size}"
         if (isinstance(fc.get(path), dict) and fc[path].get("sig") == sig
-                and fc[path].get("cost_version") == _DEEPSEEK_HARNESS_COST_VERSION):
+                and fc[path].get("cost_version") == _DEEPSEEK_HARNESS_COST_VERSION
+                and fc[path].get("timing_version") == _DEEPSEEK_HARNESS_TIMING_VERSION):
             continue
 
         session_id = os.path.splitext(os.path.basename(path))[0]
@@ -13874,6 +13906,9 @@ def scan_deepseek_harness(bounds, cache):
                     if record is None:
                         continue
                     key = (record["turn"], record["step"])
+                    if event_type == "assistant/message":
+                        _deepseek_harness_stream_timing(
+                            item["data"].get("stream"), timing.get(key, {}), record["ts"])
                     previous = candidates.get(key)
                     if previous is None or record["priority"] >= previous["priority"]:
                         candidates[key] = record
@@ -13890,7 +13925,8 @@ def scan_deepseek_harness(bounds, cache):
                 record["gen"] = (end - start) / 1000
         records = sorted(candidates.values(), key=lambda record: record["ts"])
         fc[path] = {"sig": sig, "records": records, "proj": project, "sid": session_id,
-                    "cost_version": _DEEPSEEK_HARNESS_COST_VERSION}
+                    "cost_version": _DEEPSEEK_HARNESS_COST_VERSION,
+                    "timing_version": _DEEPSEEK_HARNESS_TIMING_VERSION}
         cache["_dirty"] = True
 
     for path in stale:
@@ -13912,7 +13948,8 @@ def scan_deepseek_harness(bounds, cache):
         if record.get("gen"):
             for target in (day, ledger_sources[str(entry.get("sid") or path)][record["date"]]):
                 _perf_add(target.setdefault("perf", {}), record["model"],
-                          record["out"] + record["reason"], record["gen"], record.get("ttft"))
+                          record["out"] + record["reason"], record["gen"], record.get("ttft"),
+                          includes_wait=record.get("ttft") is None)
         session = str(entry.get("sid") or "unknown")
         sessions.setdefault(record["date"], set()).add(session)
         project = entry.get("proj") or ""
@@ -18893,6 +18930,7 @@ def build_daily_costs(period="all", refresh=True, _cache=None):
         per_tool[tool] = per_tool.get(tool, 0) + amount
 
     _empty = lambda: {"claude": 0.0, "codex": 0.0, "codex_reserve": 0.0,
+                       "copilot": 0.0,
                        "gemini": 0.0, "grok": 0.0,
                        "zcode": 0.0, "mimocode": 0.0, "devin": 0.0, "minimax": 0.0,
                        "pi": 0.0,
@@ -19297,6 +19335,8 @@ def build_daily_costs(period="all", refresh=True, _cache=None):
                 continue
             d = days.setdefault(dk, _empty())
             live_tok = live_tool_tokens.get(dk, {}).get(tool, 0)
+            if tool == "copilot":
+                d["copilot_tokens"] = max(live_tok, ledger_tok)
             if ledger_tok > live_tok:
                 d["tokens"] += ledger_tok - live_tok
             if column and ledger_cost > d[column]:
@@ -19324,6 +19364,8 @@ def build_daily_costs(period="all", refresh=True, _cache=None):
         }
 
     daily = [{"date": dk, "claude": round(v["claude"], 2), "codex": round(v["codex"], 2),
+              "copilot": round(v["copilot"], 2),
+              "copilot_tokens": v.get("copilot_tokens", 0),
               "codex_reserve": round(v["codex_reserve"], 2),
               "gemini": round(v["gemini"], 2), "grok": round(v["grok"], 2),
               "hermes": round(v["hermes"], 2),
@@ -19346,7 +19388,7 @@ def build_daily_costs(period="all", refresh=True, _cache=None):
                              + v["codebuddy"]
                              + v["deepseek_harness"] + v["opencode"] + v["qwencode"]
                              + v["kimicode"] + v["musecode"] + v["cmdcode"] + v["prime_agent"] + v["hermes"]
-                             + v["openclaw"] + v["devin"] + v["minimax"], 2),
+                             + v["openclaw"] + v["devin"] + v["minimax"] + v["copilot"], 2),
               "c_in": v["c_in"], "c_out": v["c_out"], "c_cr": v["c_cr"], "c_cw": v["c_cw"],
               "x_in": v["x_in"], "x_out": v["x_out"], "x_cached": v["x_cached"], "x_reason": v["x_reason"],
               "xr_in": v["xr_in"], "xr_out": v["xr_out"],

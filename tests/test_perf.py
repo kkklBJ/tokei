@@ -290,12 +290,19 @@ class QoderCliPerfTests(unittest.TestCase):
 
 
 class DeepSeekHarnessPerfTests(unittest.TestCase):
-    def scan(self, events):
+    def scan(self, events, old_cache=False):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "project" / "session.jsonl"
             path.parent.mkdir(parents=True)
             path.write_text("\n".join(json.dumps(item) for item in events) + "\n", encoding="utf-8")
             cache = {"v": USAGE._SCAN_CACHE_VERSION}
+            if old_cache:
+                st = path.stat()
+                cache["deepseek_harness"] = {str(path): {
+                    "sig": f"{st.st_mtime_ns}:{st.st_size}",
+                    "cost_version": USAGE._DEEPSEEK_HARNESS_COST_VERSION,
+                    "records": [dict(USAGE._deepseek_harness_usage_record(events[-1]), gen=6.02)],
+                }}
             with mock.patch.object(USAGE, "DEEPSEEK_HARNESS_DIR", tmp), \
                  mock.patch.object(USAGE, "ledger_reconcile",
                                    side_effect=lambda _tool, days, sources=None: days):
@@ -333,6 +340,53 @@ class DeepSeekHarnessPerfTests(unittest.TestCase):
         perf = self.scan(self.step(start, retry_at=10_000))
         self.assertEqual(perf["tps"], 100.0, "重试后首块到 finish 是 5 秒")
         self.assertEqual(round(perf["ttft"], 1), 1.0, "TTFT 从重试开始算")
+
+    def test_embedded_harness_stream_and_old_chunks_count_once(self):
+        start = int(datetime.now().timestamp() * 1000) - 60_000
+        events = self.step(start)
+        message = events[-1]
+        message["data"]["stream"] = [
+            {"type": "chunk", "time": start + 800, "chunk": {"type": "block-start"}},
+            {"type": "reasoning-chunks", "time0": start + 1000, "dt": [100], "texts": ["a", "b"]},
+            {"type": "chunk", "time": start + 900, "chunk": {"type": "block-start"}},
+            {"type": "chunk", "time": start + 6000, "chunk": {"type": "finish"}},
+        ]
+        for rows, old_cache in (([events[0], message], False), (events, False),
+                                ([events[0], message], True)):
+            perf = self.scan(rows, old_cache=old_cache)
+            self.assertEqual((perf["n"], perf["tn"], perf["o"], perf["tps"]), (1, 1, 500, 100.0))
+            self.assertEqual(round(perf["ttft"], 1), 1.0)
+            self.assertEqual(perf["models"]["Deepseek V4 Pro"]["tn"], 1)
+
+    def test_harness_uses_first_payload_even_before_later_blocks(self):
+        start = int(datetime.now().timestamp() * 1000) - 60_000
+        for kind in ("text-chunks", "tool-call-chunks", "reasoning-chunks"):
+            events = self.step(start)
+            events[-1]["data"]["stream"] = [
+                {"type": kind, "time0": start + 600, "dt": [123]},
+                {"type": "text-chunks", "time0": start + 2000},
+                {"type": "chunk", "time": start + 6000, "chunk": {"type": "finish"}},
+            ]
+            perf = self.scan([events[0], events[-1]])
+            self.assertEqual((perf["tn"], perf["g"]), (1, 5.4))
+            self.assertEqual(round(perf["ttft"], 1), 0.6)
+
+    def test_embedded_harness_stream_ignores_invalid_and_pre_retry_times(self):
+        start = int(datetime.now().timestamp() * 1000) - 60_000
+        events = self.step(start, retry_at=10_000)
+        message = events[-1]
+        stream = [None, {"type": "chunk", "time": "bad", "chunk": {"type": "block-start"}},
+                  {"type": "chunk", "time": start + 100, "chunk": {"type": "block-start"}}]
+        message["data"]["stream"] = stream
+        rows = [events[0], events[3], message]
+        self.assertIsNone(self.scan(rows)["ttft"])
+        self.assertEqual(self.scan(rows)["en"], 1)
+        stream.append({"type": "chunk", "time": start + 11_000, "chunk": {"type": "block-start"}})
+        perf = self.scan(rows)
+        self.assertEqual((round(perf["ttft"], 1), perf["g"]), (1.0, 5.02))
+        stream[-1]["time"] = start + 10_000
+        perf = self.scan(rows)
+        self.assertEqual((perf["tn"], perf["en"]), (1, 0))
 
 
 class LogAndDatabasePerfTests(unittest.TestCase):

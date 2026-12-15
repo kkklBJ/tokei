@@ -140,6 +140,21 @@ private enum UpdaterSecurityCheck {
             atomically: true,
             encoding: .utf8
         )
+        let personal = testRoot.appendingPathComponent("Personal Tokei.app")
+        func installPersonal() throws -> Int32 {
+            let fresh = try UpdateInstaller.createWorkspace(in: testRoot)
+            try fileManager.copyItem(at: workspace.dmgURL, to: fresh.dmgURL)
+            try UpdateInstaller.script.write(to: fresh.scriptURL, atomically: true, encoding: .utf8)
+            return try run("/bin/bash", [fresh.scriptURL.path, fresh.dmgURL.path, fresh.mountURL.path,
+                                         personal.path, fresh.rootURL.path, fresh.backupURL(for: personal).path,
+                                         installedApp.path])
+        }
+        try expect(try installPersonal() == 0, "install into an empty personal destination")
+        let marker = personal.appendingPathComponent("Contents/Resources/version.txt")
+        try expect(try installPersonal() != 0, "never replace an existing personal copy")
+        try expect(fileManager.fileExists(atPath: marker.path)
+                   && fileManager.fileExists(atPath: installedApp.appendingPathComponent("version.txt").path),
+                   "both existing copies must survive")
         let backupURL = workspace.backupURL(for: installedApp)
         let installStatus = try run(
             "/bin/bash",

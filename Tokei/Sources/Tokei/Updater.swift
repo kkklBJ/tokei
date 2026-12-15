@@ -16,7 +16,7 @@ final class Updater: NSObject, ObservableObject, URLSessionDownloadDelegate {
         }
     }
 
-    static let releaseTag = "v1.2.0"
+    static let releaseTag = "v1.2.1"
     static let isLocalBuild = Bundle.main.object(forInfoDictionaryKey: "TokeiLocalBuild") as? Bool ?? false
     static let automaticCheckInterval: TimeInterval = 6 * 3600
     @Published var state: State = .idle
@@ -25,6 +25,10 @@ final class Updater: NSObject, ObservableObject, URLSessionDownloadDelegate {
         URL(string: "https://api.github.com/repos/kkklBJ/tokei/releases/latest")!,
         URL(string: "https://github.com/kkklBJ/tokei/releases/latest/download/latest.json")!,
     ]
+    private var blockedRelease: UpdateRelease?
+    private var personalDestination: URL?
+    var offersPersonalInstall: Bool { blockedRelease != nil }
+
     private var downloadTask: URLSessionDownloadTask?
     private var expectedSHA256: String?
     private var checkedReleases: [UpdateRelease] = []
@@ -46,6 +50,7 @@ final class Updater: NSObject, ObservableObject, URLSessionDownloadDelegate {
         guard state == .idle || state == .upToDate || {
             if case .failed = state { return true }; return false
         }() else { return }
+        blockedRelease = nil
         lastCheckUserInitiated = userInitiated
         state = .checking
         checkedReleases = []
@@ -113,18 +118,56 @@ final class Updater: NSObject, ObservableObject, URLSessionDownloadDelegate {
 
     func performUpdate() {
         guard !Self.isLocalBuild || lastCheckUserInitiated else { return }
+        guard case .available(let tag, let url, let digest) = state else { return }
+        let release = UpdateRelease(tag: tag, downloadURL: url, sha256: digest)
         let app = Bundle.main.bundleURL
-        guard !app.path.hasPrefix("/Volumes/"), !app.path.contains("/AppTranslocation/"),
-              FileManager.default.isWritableFile(atPath: app.deletingLastPathComponent().path) else {
-            state = .failed(L("请先将应用移至可写的应用程序目录"))
+        let reason: String?
+        if app.path.contains("/AppTranslocation/") {
+            reason = L("macOS 正在隔离运行此副本，无法原地更新。")
+        } else if app.path.hasPrefix("/Volumes/") {
+            reason = L("应用从磁盘映像或挂载卷启动，无法原地更新。")
+        } else if !FileManager.default.isWritableFile(atPath: app.deletingLastPathComponent().path) {
+            reason = L("当前账户无法写入应用所在的文件夹。")
+        } else {
+            reason = nil
+        }
+        if let reason {
+            blockedRelease = release
+            state = .failed(reason)
             return
         }
-        guard case .available(_, let url, let sha256) = state,
-              UpdateSecurity.isAllowedDownloadSourceURL(url) else {
+        download(release, destination: nil)
+    }
+
+    func installForCurrentUser() {
+        guard case .failed = state, let release = blockedRelease else { return }
+        let fm = FileManager.default
+        let folder = fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true)
+        let target = folder.appendingPathComponent("Jack's Tokei.app", isDirectory: true)
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            guard fm.isWritableFile(atPath: folder.path) else { throw CocoaError(.fileWriteNoPermission) }
+        } catch {
+            state = .failed(L("无法写入 ~/Applications，请检查文件夹权限。"))
+            return
+        }
+        guard !fm.fileExists(atPath: target.path) else {
+            state = .failed(L("~/Applications 已有此应用。请退出当前副本，从该文件夹打开应用再更新。"))
+            NSWorkspace.shared.activateFileViewerSelecting([target])
+            return
+        }
+        download(release, destination: target)
+    }
+
+    private func download(_ release: UpdateRelease, destination: URL?) {
+        blockedRelease = nil
+        let url = release.downloadURL
+        guard UpdateSecurity.isAllowedDownloadSourceURL(url) else {
             state = .failed(L("更新地址不受信任"))
             return
         }
-        expectedSHA256 = sha256
+        personalDestination = destination
+        expectedSHA256 = release.sha256
         state = .downloading(0)
         downloadTask = session.downloadTask(with: url)
         downloadTask?.resume()
@@ -224,7 +267,7 @@ final class Updater: NSObject, ObservableObject, URLSessionDownloadDelegate {
 
     private func install(workspace: UpdateWorkspace) {
         state = .installing
-        let appURL = Bundle.main.bundleURL
+        let appURL = personalDestination ?? Bundle.main.bundleURL
         let backupURL = workspace.backupURL(for: appURL)
         do {
             try UpdateInstaller.script.write(
@@ -252,6 +295,7 @@ final class Updater: NSObject, ObservableObject, URLSessionDownloadDelegate {
             workspace.rootURL.path,
             backupURL.path,
         ]
+        if personalDestination != nil { proc.arguments?.append(Bundle.main.bundleURL.path) }
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
         do {

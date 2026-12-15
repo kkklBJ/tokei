@@ -29,6 +29,20 @@ struct PopoverPlacementCheck {
         let external = NSRect(x: 1920, y: 0, width: 1920, height: 1040)
         let focused = NSRect(x: 0, y: 0, width: 1512, height: 900)
 
+        // Reopening projects measures an empty loading view, even with a populated live list.
+        wide.pageDidChange("projects", width: 640)
+        try expect(wideRefits == 0, "entering projects must keep the current canvas")
+        for screen in [external, focused] {
+            wide.update(fitting: CGSize(width: 640, height: 245),
+                        anchorVisibleFrame: screen, fallbackVisibleFrame: nil)
+            try expect(wide.contentSize.height == (screen.height * PanelPlacement.heightRatio).rounded(.up),
+                       "a loading placeholder must not shrink the projects viewport on reopen")
+        }
+        wide.pageDidChange("cards", width: 640)
+        wide.update(fitting: CGSize(width: 640, height: 460),
+                    anchorVisibleFrame: external, fallbackVisibleFrame: nil)
+        try expect(wide.contentSize.height == 460, "other pages still fit their content")
+
         try expect(
             PanelPlacement.maximumHeight(
                 anchorVisibleFrame: external,

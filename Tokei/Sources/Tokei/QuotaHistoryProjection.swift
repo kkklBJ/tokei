@@ -112,6 +112,7 @@ struct QuotaDailyConsumption: Identifiable {
 
 enum QuotaConsumptionRate {
     case available(perHour: Double, consumed: Double, start: Date, end: Date)
+    case estimated(perHour: Double, consumed: Double, seconds: Int)
     case unavailable(String)
 }
 
@@ -267,6 +268,7 @@ struct QuotaHistoryProjection {
         let edgeTolerance = 6 * 60
         let maximumGap = 10 * 60
         var readings: [Reading] = []
+        var missingMetadata = false
         let captures = points.filter {
             $0.timestamp >= cutoff - maximumGap && $0.timestamp <= end
         }.sorted { $0.timestamp < $1.timestamp }
@@ -274,20 +276,15 @@ struct QuotaHistoryProjection {
             guard let remaining = tool.weekly(point).remaining else {
                 continue
             }
-            guard remaining.isFinite, (0...100).contains(remaining) else {
-                return .unavailable("检测到无效额度读数") // l10n-ignore: localized at presentation
-            }
+            guard remaining.isFinite, (0...100).contains(remaining) else { continue }
             guard let observedAt = tool.weekly(point).observed,
                   let resetAt = tool.weekly(point).reset else {
-                if point.timestamp >= cutoff {
-                    return .unavailable("旧记录缺少读数时间或周期") // l10n-ignore: localized at presentation
-                }
+                missingMetadata = true
                 continue
             }
+            // Minute buckets can already contain a reading later than the reference clock.
             guard observedAt > 0, observedAt <= point.timestamp + 60,
-                  observedAt <= end, resetAt > observedAt else {
-                return .unavailable("额度读数已过期或时间异常") // l10n-ignore: localized at presentation
-            }
+                  observedAt <= end, resetAt > observedAt else { continue }
             if let previous = readings.last {
                 guard observedAt >= previous.timestamp else {
                     return .unavailable("检测到读数时间回退") // l10n-ignore: localized at presentation
@@ -303,6 +300,7 @@ struct QuotaHistoryProjection {
         }
         guard let firstIndex = readings.firstIndex(where: { $0.timestamp >= cutoff }),
               let last = readings.last else {
+            if missingMetadata { return .unavailable("旧记录缺少读数时间或周期") } // l10n-ignore: localized at presentation
             return .unavailable("等待有效额度读数") // l10n-ignore: localized at presentation
         }
         guard end - last.timestamp <= edgeTolerance, last.resetAt > end else {
@@ -311,28 +309,42 @@ struct QuotaHistoryProjection {
         // Include the preceding observation when validating the starting anchor;
         // a spike exactly on the six-hour boundary must not become consumption.
         let validation = readings[max(0, firstIndex - 1)...]
-        let cycleReset = readings[max(0, firstIndex - 1)].resetAt
+        var cycleReset = readings[validation.startIndex].resetAt
+        var cycleLow = readings[validation.startIndex].remaining
+        let first = readings[firstIndex]
+        var partial = first.timestamp - cutoff > edgeTolerance
+        var consumed = 0.0
+        var seconds = 0
         for (previous, current) in zip(validation, validation.dropFirst()) {
-            guard sameWeeklyCycle(previousReset: cycleReset, reset: current.resetAt,
-                                  previousAt: previous.timestamp, at: current.timestamp,
-                                  previousRemaining: previous.remaining, remaining: current.remaining) else {
-                if current.timestamp >= cycleReset || isRecovery(from: previous.remaining, to: current.remaining) {
-                    return .unavailable("近 6 小时跨越额度重置") // l10n-ignore: localized at presentation
-                }
-                return .unavailable("额度周期边界无法确认") // l10n-ignore: localized at presentation
+            let same = sameWeeklyCycle(previousReset: cycleReset, reset: current.resetAt,
+                                       previousAt: previous.timestamp, at: current.timestamp,
+                                       previousRemaining: previous.remaining, remaining: current.remaining)
+            if !same {
+                // Neither a refill nor a corrected deadline is a measurable interval.
+                let refill = current.timestamp >= cycleReset
+                    || isRecovery(from: previous.remaining, to: current.remaining)
+                cycleLow = tool == .codex && !refill ? min(cycleLow, current.remaining) : current.remaining
+                cycleReset = current.resetAt
+                partial = true
+                continue
             }
             guard current.remaining <= previous.remaining + 1e-9 else {
                 return .unavailable("检测到同周期额度回跳") // l10n-ignore: localized at presentation
             }
-            guard current.timestamp - previous.timestamp <= maximumGap else {
-                return .unavailable("有效额度读数中断") // l10n-ignore: localized at presentation
-            }
+            let drop = max(0, cycleLow - current.remaining)
+            cycleLow = min(cycleLow, current.remaining)
+            guard previous.timestamp >= cutoff else { continue }
+            let interval = current.timestamp - previous.timestamp
+            guard interval <= maximumGap else { partial = true; continue }
+            seconds += interval
+            consumed += drop
         }
-        let first = readings[firstIndex]
-        guard first.timestamp - cutoff <= edgeTolerance, last.timestamp > first.timestamp else {
-            return .unavailable("有效读数尚未覆盖近 6 小时") // l10n-ignore: localized at presentation
+        guard seconds > 0 else {
+            return .unavailable("等待有效额度读数") // l10n-ignore: localized at presentation
         }
-        let consumed = max(0, first.remaining - last.remaining)
+        if partial {
+            return .estimated(perHour: consumed * 3600 / Double(seconds), consumed: consumed, seconds: seconds)
+        }
         return .available(
             perHour: consumed * 3600 / Double(last.timestamp - first.timestamp),
             consumed: consumed,
@@ -410,7 +422,10 @@ struct QuotaHistoryProjection {
         func fields(_ p: QuotaHistoryPoint) -> (Double?, Int?, Int?) {
             tool.weekly(p)
         }
-        let sorted = points.sorted { $0.timestamp < $1.timestamp }
+        let endTime = Int(now.timeIntervalSince1970)
+        let sorted = points.filter {
+            $0.timestamp <= endTime && (tool.weekly($0).observed ?? $0.timestamp) <= endTime
+        }.sorted { $0.timestamp < $1.timestamp }
         var identities: [Int: Reading] = [:], conflicts: Set<Int> = []
         for p in sorted {
             let (value, at, reset) = fields(p)
@@ -433,7 +448,6 @@ struct QuotaHistoryProjection {
             if tool != .codex { previous = nil }
         }
         for p in sorted {
-            if p.timestamp > Int(now.timeIntervalSince1970) + 60 { continue }
             let (value, at, reset) = fields(p)
             if at == nil && reset == nil && knownMinutes.contains(p.timestamp / 60) { continue }
             guard let value else {
@@ -479,10 +493,9 @@ struct QuotaHistoryProjection {
                         // A changed reset without boundary/recovery evidence is
                         // uncertain, not proof that the quota actually reset.
                         day.uncertain = true
-                        if tool == .codex {
-                            days[dayKey] = day
-                            continue
-                        }
+                        // Re-anchor without counting the ambiguous interval. Retain the
+                        // cycle low so a rebound cannot be charged a second time.
+                        if tool == .codex { cycleLow = min(codexCycleLow ?? prior.value, value) }
                     }
                 } else {
                     cycleReset = prior.reset
@@ -656,14 +669,21 @@ final class QuotaTrendCache {
     private var tool: QuotaHistoryTool?
     private var zone: String?
     private var minute = Int.min
+    private var nextObservation = Int.max
     private var rows: [QuotaDailyConsumption] = []
     private var rate: QuotaConsumptionRate = .unavailable("等待有效额度读数") // l10n-ignore: localized at presentation
 
     func analysis(points: [QuotaHistoryPoint], tool: QuotaHistoryTool,
                   now: Date = Date(), calendar: Calendar = .current)
         -> (daily: [QuotaDailyConsumption], rate: QuotaConsumptionRate) {
-        let minute = Int(now.timeIntervalSince1970) / 60
-        if self.points != points || self.tool != tool || zone != calendar.timeZone.identifier || self.minute != minute {
+        let timestamp = Int(now.timeIntervalSince1970)
+        let minute = timestamp / 60
+        if self.points != points || self.tool != tool || zone != calendar.timeZone.identifier
+            || self.minute != minute || timestamp >= nextObservation {
+            // The store is chronological. A pending reading can become usable
+            // before the minute changes, without any change to the point itself.
+            nextObservation = points.last.flatMap { tool.weekly($0).observed }
+                .flatMap { $0 > timestamp ? $0 : nil } ?? Int.max
             self.points = points; self.tool = tool; zone = calendar.timeZone.identifier; self.minute = minute
             rows = QuotaHistoryProjection.dailyConsumption(from: points, tool: tool, calendar: calendar, now: now)
             rate = QuotaHistoryProjection.sixHourConsumptionRate(points: points, tool: tool, now: now)

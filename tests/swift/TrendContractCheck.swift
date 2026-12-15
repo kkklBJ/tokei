@@ -49,6 +49,10 @@ private func check(_ condition: @autoclosure () -> Bool, _ message: String) thro
                                     point(610, 75, cycle: reset + 86400)])[0]
         try check(unknownBoundary.refills == 0 && unknownBoundary.consumed == 2 && !unknownBoundary.isComplete,
                   "metadata changes alone cannot prove a quota refill or bridge a consumption interval")
+        let rolling = rows([point(600, 90), point(605, 100, cycle: reset + 86400),
+                            point(621, 100, cycle: reset + 87360), point(626, 97, cycle: reset + 87360),
+                            point(631, 95, cycle: reset + 87360)])[0]
+        try check(rolling.refills == 1 && rolling.consumed == 5, "rolling full-quota deadline must not freeze later drops")
         let cycles = rows([point(600, 80), point(605, 70), point(610, 100, cycle: reset + 86400), point(615, 95, cycle: reset + 86400)])[0]
         try check(cycles.consumed == 15 && cycles.refills == 1, "separate cycles retain both drops without netting reset")
         let cross = rows([point(1430, 80), point(1450, 70)])

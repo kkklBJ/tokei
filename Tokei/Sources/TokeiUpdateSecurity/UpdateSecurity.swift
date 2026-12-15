@@ -54,7 +54,7 @@ public enum UpdateInstaller {
     #!/bin/bash
     set -u
 
-    if [ "$#" -ne 5 ]; then
+    if [ "$#" -ne 5 ] && [ "$#" -ne 6 ]; then
         exit 2
     fi
 
@@ -63,8 +63,12 @@ public enum UpdateInstaller {
     APP_PATH="$3"
     WORK_DIR="$4"
     BACKUP_PATH="$5"
+    ORIGINAL_PATH="${6:-$APP_PATH}"
     MOUNTED=0
     OLD_MOVED=0
+    FRESH=0
+    CREATED=0
+    if [ "$#" -eq 6 ]; then FRESH=1; fi
 
     cleanup() {
         if [ "$MOUNTED" -eq 1 ]; then
@@ -75,6 +79,10 @@ public enum UpdateInstaller {
     }
 
     restore() {
+        if [ "$CREATED" -eq 1 ]; then
+            /bin/rm -rf "$APP_PATH"
+            CREATED=0
+        fi
         if [ "$OLD_MOVED" -eq 1 ]; then
             /bin/rm -rf "$APP_PATH"
             /bin/mv "$BACKUP_PATH" "$APP_PATH" >/dev/null 2>&1 || true
@@ -101,7 +109,7 @@ public enum UpdateInstaller {
     fail() {
         restore
         cleanup
-        /usr/bin/open -n "$APP_PATH" >/dev/null 2>&1 || true
+        /usr/bin/open -n "$ORIGINAL_PATH" >/dev/null 2>&1 || true
         exit 1
     }
 
@@ -109,15 +117,26 @@ public enum UpdateInstaller {
 
     /bin/sleep 1
     [ -f "$DMG_PATH" ] || fail
-    [ -d "$APP_PATH" ] || fail
+    if [ "$FRESH" -eq 1 ]; then
+        [ ! -e "$APP_PATH" ] && [ ! -L "$APP_PATH" ] || fail
+    else
+        [ -d "$APP_PATH" ] || fail
+    fi
     /bin/mkdir -p "$MOUNT_DIR" || fail
     /usr/bin/hdiutil attach "$DMG_PATH" -nobrowse -quiet -readonly -mountpoint "$MOUNT_DIR" || fail
     MOUNTED=1
     validate_app "$MOUNT_DIR/Jack's Tokei.app" || fail
-    [ ! -e "$BACKUP_PATH" ] || /bin/rm -rf "$BACKUP_PATH" || fail
-    /bin/mv "$APP_PATH" "$BACKUP_PATH" || fail
-    OLD_MOVED=1
-    /bin/cp -R "$MOUNT_DIR/Jack's Tokei.app" "$APP_PATH" || fail
+    if [ "$FRESH" -eq 1 ]; then
+        # Reserve the destination exclusively, even if another install raced the download.
+        /bin/mkdir "$APP_PATH" || fail
+        CREATED=1
+        /usr/bin/ditto "$MOUNT_DIR/Jack's Tokei.app" "$APP_PATH" || fail
+    else
+        [ ! -e "$BACKUP_PATH" ] || /bin/rm -rf "$BACKUP_PATH" || fail
+        /bin/mv "$APP_PATH" "$BACKUP_PATH" || fail
+        OLD_MOVED=1
+        /bin/cp -R "$MOUNT_DIR/Jack's Tokei.app" "$APP_PATH" || fail
+    fi
     /usr/bin/xattr -cr "$APP_PATH" >/dev/null 2>&1 || true
     validate_app "$APP_PATH" || fail
     if ! /usr/bin/hdiutil detach "$MOUNT_DIR" -quiet >/dev/null 2>&1; then
@@ -126,7 +145,8 @@ public enum UpdateInstaller {
     fi
     MOUNTED=0
     /usr/bin/open -n "$APP_PATH" >/dev/null 2>&1 || fail
-    /bin/rm -rf "$BACKUP_PATH" || fail
+    CREATED=0
+    if [ "$OLD_MOVED" -eq 1 ]; then /bin/rm -rf "$BACKUP_PATH" || fail; fi
     OLD_MOVED=0
     cleanup
     exit 0

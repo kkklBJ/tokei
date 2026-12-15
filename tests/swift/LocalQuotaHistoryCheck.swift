@@ -141,6 +141,7 @@ struct LocalQuotaHistoryCheck {
         func available(_ values: [QuotaHistoryPoint], tool: QuotaHistoryTool = .codex) throws -> Double {
             switch QuotaHistoryProjection.sixHourConsumptionRate(points: values, tool: tool, now: now) {
             case let .available(perHour, _, _, _): return perHour
+            case .estimated: throw TestFailure.assertion("Expected complete coverage")
             case let .unavailable(reason): throw TestFailure.assertion("Expected a rate: \(reason)")
             }
         }
@@ -148,7 +149,7 @@ struct LocalQuotaHistoryCheck {
             switch QuotaHistoryProjection.sixHourConsumptionRate(points: values, tool: .codex, now: now) {
             case let .unavailable(reason):
                 try expect(reason.contains(message), "Expected \(message), got \(reason)")
-            case .available: throw TestFailure.assertion("Unreliable readings produced a rate: \(message)")
+            case .available, .estimated: throw TestFailure.assertion("Unreliable readings produced a rate: \(message)")
             }
         }
         let original = points()
@@ -157,6 +158,16 @@ struct LocalQuotaHistoryCheck {
                    "Claude should use its overall weekly window without mixing tool quotas")
         try expect(abs(try available(points(cached: true)) - 2) < 1e-9,
                    "cached 5-minute responses should not become new observations every minute")
+        var ahead = original
+        ahead[360].codexReadingAt = base + 21607
+        try expect(abs(try available(ahead) - 2) < 1e-9, "ignore the pending reading in the current minute")
+        let cache = QuotaTrendCache()
+        _ = cache.analysis(points: ahead, tool: .codex, now: now)
+        guard case let .available(_, _, _, latest) = cache.analysis(
+            points: ahead, tool: .codex, now: now.addingTimeInterval(8)).rate,
+              latest == now.addingTimeInterval(7) else {
+            throw TestFailure.assertion("the reading becomes valid before the next minute")
+        }
         var jittered = original
         for i in jittered.indices {
             jittered[i].codexWeekResetAt = base + 7 * 86400 + (i % 3 - 1) * 2
@@ -173,8 +184,22 @@ struct LocalQuotaHistoryCheck {
         let partialEnd = Array(original.dropLast(5))
         try expect(abs(try available(partialEnd) - 2) < 1e-9,
                    "the denominator should use actual observation times, not assume six full hours")
-        try unavailable(Array(original.suffix(121)), "覆盖")
-        try unavailable(original.filter { !(170...190).contains(($0.timestamp - base) / 60) }, "中断")
+        func estimated(_ values: [QuotaHistoryPoint], minutes: Int, drop: Double) throws {
+            guard case let .estimated(rate, used, seconds) = QuotaHistoryProjection.sixHourConsumptionRate(
+                points: values, tool: .codex, now: now) else { throw TestFailure.assertion("Expected partial coverage") }
+            try expect(seconds == minutes * 60 && abs(used - drop) < 1e-8
+                       && abs(rate - drop * 60 / Double(minutes)) < 1e-8, "only verified intervals contribute")
+        }
+        try estimated(Array(original.suffix(121)), minutes: 120, drop: 4)
+        try estimated(original.filter { !(170...190).contains(($0.timestamp - base) / 60) },
+                      minutes: 338, drop: 338.0 / 30)
+        try unavailable([original.last!], "等待")
+        var rebound = Array(original.suffix(4))
+        for (i, value) in [80.0, 75, 79, 75].enumerated() {
+            rebound[i].codexWeekRemaining = value
+            if i >= 2 { rebound[i].codexWeekResetAt = base + 8 * 86400 }
+        }
+        try estimated(rebound, minutes: 2, drop: 5)
 
         var changed = original
         for i in changed.indices {
@@ -186,9 +211,11 @@ struct LocalQuotaHistoryCheck {
 
         changed = original
         for i in 180...360 { changed[i].codexWeekResetAt = base + 8 * 86400 }
-        try unavailable(changed, "周期边界") // A metadata change without recovery does not prove a reset.
+        try estimated(changed, minutes: 359, drop: 359.0 / 30) // A metadata change without recovery does not prove a reset.
         for i in 180...360 { changed[i].codexWeekRemaining = 100 }
-        try unavailable(changed, "重置")
+        try estimated(changed, minutes: 359, drop: 179.0 / 30)
+        changed[360].codexWeekRemaining = 95
+        try estimated(changed, minutes: 359, drop: 179.0 / 30 + 5)
 
         changed = original
         changed[179].codexWeekRemaining = 58
@@ -210,13 +237,13 @@ struct LocalQuotaHistoryCheck {
         try unavailable(changed, "不一致")
         changed = original
         changed[180].codexReadingAt = changed[180].timestamp + 120
-        try unavailable(changed, "时间异常")
+        try expect(abs(try available(changed) - 2) < 1e-9, "isolated invalid sample")
         changed = original
         for i in changed.indices { changed[i].codexWeekResetAt = base + 21600 }
         try unavailable(changed, "过期")
         changed = original
         changed[180].codexWeekRemaining = .nan
-        try unavailable(changed, "无效")
+        try expect(abs(try available(changed) - 2) < 1e-9, "isolated invalid sample")
 
         // Do not invent a physical rate limit: a confirmed large burst still counts.
         changed = original

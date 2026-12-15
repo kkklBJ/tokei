@@ -77,8 +77,14 @@ final class PanelLayoutContext: ObservableObject {
     func update(fitting fittingSize: CGSize,
                 anchorVisibleFrame: NSRect?,
                 fallbackVisibleFrame: NSRect?) {
+        // 项目页由内部列表滚动。离屏测量只能量到加载占位，重开时按锚点屏幕定高。
+        var fitting = fittingSize
+        if page == "projects" {
+            fitting.height = PanelPlacement.maximumHeight(anchorVisibleFrame: anchorVisibleFrame,
+                                                          fallbackVisibleFrame: fallbackVisibleFrame)
+        }
         let nextSize = PanelPlacement.contentSize(
-            fitting: fittingSize,
+            fitting: fitting,
             anchorVisibleFrame: anchorVisibleFrame,
             fallbackVisibleFrame: fallbackVisibleFrame
         )

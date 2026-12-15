@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,34 @@ except ImportError:
 
 
 class DashboardCacheTests(unittest.TestCase):
+    def test_read_only_dashboard_merges_copilot_ledger_cost_and_tokens(self):
+        script = Path(__file__).resolve().parents[1] / "usage.30s.py"
+        ledger = {"v": 1, "tools": {
+            "claude": {"2026-12-09": {"in": 3, "cost": 1.0}},
+            "copilot": {
+                "2026-12-08": {"in": 1, "cost": 0.0},
+                "2026-12-09": {"in": 5, "cost": 2.5},
+            },
+        }}
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home) / ".tokei"
+            root.mkdir()
+            path = root / "ledger.json"
+            path.write_text(json.dumps(ledger))
+            result = subprocess.run(
+                [sys.executable, str(script), "--dashboard", "--read-only", "--period", "all"],
+                env=dict(os.environ, HOME=home, USERPROFILE=home),
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            daily = json.loads(result.stdout)["daily"]
+            self.assertEqual([d["copilot_tokens"] for d in daily], [1, 5])
+            self.assertEqual(
+                [(d["date"], d["copilot"], d["total"], d["tokens"]) for d in daily],
+                [("2026-12-08", 0.0, 0.0, 1), ("2026-12-09", 2.5, 3.5, 8)],
+            )
+            self.assertEqual(json.loads(path.read_text()), ledger)
+
     def test_store_prewarms_once_after_pending_refreshes_finish(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / "Tokei" / "Sources" / "Tokei" / "main.swift").read_text()
