@@ -179,6 +179,9 @@ final class Store: ObservableObject {
                 self.dashboardPrewarmStarted = true
                 DashboardRepository.shared.load(.all, force: true)
             }
+            if self.popoverVisible && !self.quotaDetailPrewarmPending {
+                QuotaDetailRepository.shared.load() // respects the repository freshness interval
+            }
             self.prewarmQuotaDetailIfReady()
             self.finishRefresh()
         }

@@ -4842,12 +4842,6 @@ def _iter_codex_token_lines(path, chunk_size=64 * 1024, header_limit=4 * 1024):
 # 按最近活跃优先：项目足迹本来就按 last_active 排序，用户看得见的那几行
 # 第一轮就补齐，长尾在后台几分钟内自然补完。
 _CODEX_PROJECT_BACKFILL_PER_SCAN = 150
-# 只给这么多天内活跃过的会话补项目路径。
-#
-# 打开一个会话文件约 10ms，几千个历史会话合起来是几十秒；而项目足迹按最近活跃
-# 排序，几个月前的会话补上了也排在看不见的地方。超出这个窗口的条目写空串占位，
-# 之后不再重试——宁可老项目缺席，也不让每轮扫描替它们反复开文件。
-_CODEX_PROJECT_BACKFILL_DAYS = 60
 
 
 def _codex_session_cwd(path, max_lines=8, max_line_bytes=128 * 1024):
@@ -5403,20 +5397,19 @@ def scan_codex(bounds, cache, local_only=False):
         dedupe_paths.update(linked_paths)
     # 项目路径按需补齐,让 Codex 参与项目足迹与回顾页。没读到也写空串占位,
     # 免得每轮扫描都为同一批读不出 cwd 的会话重复开文件。
-    horizon = (datetime.now() - timedelta(days=_CODEX_PROJECT_BACKFILL_DAYS)).isoformat()
-    pending, skipped = [], []
+    # Older builds marked sessions beyond 60 days with "". Try those headers once,
+    # sharing the same newest-first budget as entries without project metadata.
+    pending = []
     for f, entry in fc.items():
-        if not isinstance(entry, dict) or "proj" in entry:
+        if not isinstance(entry, dict) or entry.get("proj") or entry.get("cwd_checked"):
             continue
-        stamp = str(entry.get("last_event_ts") or "")
-        (pending if stamp >= horizon else skipped).append((stamp, f, entry))
-    if pending or skipped:
-        # 窗口外的直接占位，不开文件；窗口内的最近活跃优先，按轮次上限分摊。
-        for _, _f, entry in skipped:
-            entry["proj"] = ""
+        pending.append((str(entry.get("last_event_ts") or ""), f, entry))
+    if pending:
         pending.sort(reverse=True)
         for _, f, entry in pending[:_CODEX_PROJECT_BACKFILL_PER_SCAN]:
             entry["proj"] = _codex_session_cwd(f) or ""
+            if not entry["proj"]:
+                entry["cwd_checked"] = True
         cache["_dirty"] = True
 
     # A session can briefly exist in active and archived directories together.
@@ -19475,6 +19468,16 @@ def build_wrapped(period="all", refresh=True, _cache=None):
                 nm = nice_model(mn)
                 model_tok[nm] = model_tok.get(nm, 0) + token_total(mv)
 
+    # Attribute only deduplicated per-file days. Global totals below already
+    # include the ledger, so these contributions affect the ranking alone.
+    for hit in _project_contributions({"codex": cache.get("codex", {})}, include_unassigned_codex=True):
+        if cutoff and hit["day"] < cutoff:
+            continue
+        name = os.path.basename(hit["path"].rstrip("/")) or hit["path"]
+        pt = proj_tok.setdefault(name, [0, 0.0])
+        pt[0] += hit["tokens"]
+        pt[1] += hit["cost"]
+
     # --- Codex + Luna Reserve (in includes cached; out includes reasoning) ---
     for reserve, suffix in ((False, "Codex"), (True, "Codex Reserve")):
         for dk, day in _codex_accounted_days(cache, reserve=reserve).items():
@@ -20845,7 +20848,8 @@ def _record_local_quota_readings(payload, now=None):
     for tool, _key in _QUOTA_TOOLS:
         reading = _quota_tool_reading(payload, tool)
         if reading:
-            dirty |= _record_quota_anchor(anchors, tool, reading[1], reading[0], now, window=reading[3])
+            dirty |= _record_quota_anchor(anchors, tool, reading[1], reading[0],
+                                          min(reading[2], now) if reading[2] > 0 else now, window=reading[3])
     if dirty:
         _save_quota_anchors(anchors)
 
@@ -20978,6 +20982,17 @@ def _quota_anchor_cycles(anchors, tool, limit, now):
         row.get("confirmed_reset") is True
     ] or rows[-1:]
 
+    # A stale device can still report a later reset. Only use observation
+    # recency to choose among future boundaries, leaving past cycles intact.
+    future = [row for row in rows if int(row["reset"]) > now
+              and 0 < row.get("last_seen", 0) <= now]
+    if len(future) > 1:
+        latest = max(future, key=lambda row: (row["last_seen"], int(row["reset"])))
+        rows = [row for row in rows if not (
+            row.get("window", "week") == latest.get("window", "week")
+            and 0 < int(row["reset"]) - int(latest["reset"]) <= _QUOTA_ANCHOR_CORRECTION
+            and 0 < row.get("last_seen", 0) < latest["last_seen"])]
+
     # 月末账单日会被短月截到月底;相邻月锚点足够接近时,沿用实际重置边界。
     starts = []
     for index, row in enumerate(rows):
@@ -21080,7 +21095,8 @@ def _quota_cycle_specs(payload, devices, peer_anchors, now, corrections=None):
         for _name, _tools, snapshot, _daily in devices:
             reading = _quota_tool_reading(snapshot if snapshot else payload, tool)
             if reading:
-                dirty |= _record_quota_anchor(anchors, tool, reading[1], reading[0], now,
+                dirty |= _record_quota_anchor(anchors, tool, reading[1], reading[0],
+                                              min(reading[2], now) if reading[2] > 0 else now,
                                               window=reading[3], corrections=corrections)
     boundaries = {tool: [dict(row) for row in rows] for tool, rows in anchors.items()}
     for incoming in peer_anchors:
@@ -21217,7 +21233,7 @@ def dashboard():
 _PROJECT_SOURCES = (
     # tool_key,      显示名,            记成本, session, token 计数
     ("claude",       "Claude",          True,  "entry", "token_total"),
-    ("codex",        "Codex",           True,  "entry", "token_total"),
+    ("codex",        "Codex",           True,  "entry", "_codex_project_tokens"),
     ("pi",           "Pi",              True,  "entry", "token_total"),
     ("prime_agent",  "Prime Agent",     True,  "entry", "token_total"),
     # Kimi 的 wire 不持久化真实成本，卡片也刻意不显示，这里同样不记。
@@ -21248,6 +21264,12 @@ _PROJECT_RECORD_SOURCES = (
 )
 
 
+def _codex_project_tokens(usage):
+    # Day-level input includes cached tokens. Per-model input excludes cr.
+    # Reasoning is already part of output in both representations.
+    return usage.get("in", 0) + usage.get("cr", 0) + usage.get("out", 0)
+
+
 def _project_contribution(tool, label, path, day, tokens, cost, models, session,
                           cost_cny=0.0):
     return {"tool": tool, "label": label, "path": path, "day": day or "",
@@ -21256,7 +21278,7 @@ def _project_contribution(tool, label, path, day, tokens, cost, models, session,
             "models": models or {}, "session": session}
 
 
-def _project_contributions(cache):
+def _project_contributions(cache, *, include_unassigned_codex=False):
     """项目维度的原子贡献流，供项目足迹与 Wrapped 共用。
 
     每条是「某工具在某项目某天产生了多少 token / 成本 / 哪些模型 / 属于哪次会话」。
@@ -21271,7 +21293,9 @@ def _project_contributions(cache):
                 continue
             proj_path = entry.get("proj") or ""
             if not proj_path or proj_path == "?":
-                continue
+                if tool_key != "codex" or not include_unassigned_codex:
+                    continue
+                proj_path = "Codex（未归属项目）"
             session = entry.get("sid") if session_mode == "sid" else entry_key
             for day_key, day in (entry.get("days") or {}).items():
                 if not isinstance(day, dict):

@@ -19,6 +19,6 @@ macOS 13+，需要 Python 3。首次请下载 DMG，把应用拖入 Applications
 
 ## 维护
 
-长期分支为 `codex/jacks-tokei`。运行 `bash Tokei/package.sh` 构建通用 DMG。发布前修改 Updater.swift 中的 releaseTag，推送相同的 vX.Y.Z 标签后由 GitHub Actions 测试、构建并发布。手动运行工作流只生成测试包。
+Jack's Tokei 在 `main` 上维护和发布。旧版代码保存在 [archive/legacy-main](https://github.com/kkklBJ/tokei/tree/archive/legacy-main)。运行 `bash Tokei/package.sh` 构建通用 DMG。发布前修改 Updater.swift 中的 releaseTag，在 `main` 的发布提交上创建并推送相同的 vX.Y.Z 标签后由 GitHub Actions 测试、构建并发布。手动运行工作流只生成测试包。
 
 感谢原作者 cclank 及所有贡献者。[MIT 许可](LICENSE) · [Zstandard 许可](LICENSE-ZSTD) · [上游项目说明](UPSTREAM.md)
