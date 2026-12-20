@@ -185,6 +185,11 @@ struct QuotaHistoryStoreCheck {
         capture(10, 72, new + 600)
         try expect(store.points[7].codexWeekRemaining == 100 && store.points[9].codexWeekRemaining == 74,
                    "do not suppress a real refill or a forward change of deadline")
+        capture(11, 100, new + 660)
+        capture(12, 0, new + 660)
+        capture(13, 100, new + 750)
+        try expect(store.points.suffix(3).compactMap(\.codexWeekRemaining) == [100, 0, 100],
+                   "a real short cycle must survive even when both neighbors are full")
     }
 
     private static func checkRecovery() throws {

@@ -166,6 +166,8 @@ class AnchorCyclesTests(unittest.TestCase):
         cycles = USAGE._quota_anchor_cycles(anchors, "codex", 8, start + 120)
         self.assertEqual(cycles, [(start + 90, reset + 90, 3, True, "week"),
                                   (start, start + 90, 13, False, "week")])
+        synced = USAGE._merge_quota_anchors({}, anchors)
+        self.assertEqual(USAGE._quota_anchor_cycles(synced, "codex", 8, start + 120), cycles)
 
     def test_completed_cycles_are_not_discarded_by_observation_recency(self):
         anchors = {"codex": [
