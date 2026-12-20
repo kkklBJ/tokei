@@ -157,6 +157,16 @@ class AnchorCyclesTests(unittest.TestCase):
                 self.assertEqual(cycles[0], (reset + 185 - WEEK, reset + 185, used, True, "week"))
                 self.assertEqual(cycles[1], (reset - WEEK, reset + 185 - WEEK, 9.0, False, "week"))
 
+    def test_new_full_week_after_a_short_consumed_cycle_survives_jitter(self):
+        start = 5 * WEEK
+        reset = start + WEEK
+        anchors = {"codex": [_anchor(reset, 13, start + 30)]}
+        USAGE._record_quota_anchor(anchors, "codex", reset + 90, 0, start + 90)
+        USAGE._record_quota_anchor(anchors, "codex", reset + 90, 3, start + 120)
+        cycles = USAGE._quota_anchor_cycles(anchors, "codex", 8, start + 120)
+        self.assertEqual(cycles, [(start + 90, reset + 90, 3, True, "week"),
+                                  (start, start + 90, 13, False, "week")])
+
     def test_completed_cycles_are_not_discarded_by_observation_recency(self):
         anchors = {"codex": [
             _anchor(5 * WEEK, 40.0, seen=7 * WEEK),
@@ -336,6 +346,27 @@ class AnchorCyclesTests(unittest.TestCase):
         self.assertNotIn("confirmed_reset", anchors["codex"][-1])
         self.assertEqual(len(cycles), 2)
         self.assertEqual(cycles[0][0], first_zero_reset - WEEK)
+
+    def test_idle_drift_followed_by_usage_keeps_the_original_refill(self):
+        start = 5 * WEEK
+        reset = start + WEEK
+        rows = [_anchor(reset - 86400, 100, start - 60)]
+        for minute in (0, 6, 12, 18):
+            rows.append(_anchor(reset + minute * 60, 0, start + minute * 60))
+        rows[1]["confirmed_reset"] = True
+        rows[-1].update(max_used=2, last_seen=start + 1800)
+        def cycles():
+            return USAGE._quota_anchor_cycles({"codex": rows}, "codex", 8, start + 1800)
+        latest, prior = cycles()
+        self.assertEqual(latest, (start, reset + 1080, 2, True, "week"))
+        self.assertEqual(prior[1], start)
+        peer = USAGE._merge_quota_anchors({}, {"codex": rows})
+        self.assertEqual(USAGE._quota_anchor_cycles(peer, "codex", 8, start + 1800), cycles())
+        rows[2]["max_used"] = 1
+        self.assertEqual(len(cycles()), 3, "real intervening usage is not idle")
+        rows[2]["max_used"] = 0
+        rows[1]["max_used"] = 1
+        self.assertEqual(len(cycles()), 3, "do not erase a short cycle with real consumption")
 
     def test_confirmed_peer_reset_is_kept_without_local_history(self):
         reset = 6 * WEEK
@@ -535,6 +566,16 @@ usage._record_local_quota_readings({'codex': {'pw': 100, 'rw': int(sys.argv[3])}
 
 
 class HistoryQuotaPeakTests(unittest.TestCase):
+    def test_old_codex_window_cannot_inflate_the_new_peak(self):
+        start = 5 * WEEK
+        anchors = {"codex": [_anchor(start + WEEK, 4, start)]}
+        with mock.patch.object(USAGE, "_load_quota_history_points", return_value=[
+            {"timestamp": start + 60, "codexWeekRemaining": 0, "codexWeekResetAt": start + 86400},
+            {"timestamp": start + 120, "codexWeekRemaining": 92, "codexWeekResetAt": start + WEEK},
+        ]):
+            USAGE._reconcile_quota_anchor_peaks(anchors, anchors, start + 180)
+        self.assertEqual(anchors["codex"][0]["max_used"], 8)
+
     def test_samples_before_the_first_new_window_reading_do_not_add_the_old_peak(self):
         old_reset = 6 * WEEK
         new_start = old_reset - 3 * 86400

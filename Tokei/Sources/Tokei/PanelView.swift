@@ -4428,7 +4428,7 @@ struct PanelView: View {
                     Text(L("设置"))
                         .font(.system(size: Theme.fontSize(15), weight: .bold, design: .rounded))
                         .foregroundStyle(Theme.tPrimary)
-                    Text("\(Self.displayVersion) · \(Self.buildVersion)")
+                    Text(Updater.isLocalBuild ? "\(Self.displayVersion) · \(Self.buildVersion)" : Self.displayVersion)
                         .font(.system(size: Theme.fontSize(9), design: .monospaced))
                         .foregroundStyle(Theme.tTertiary)
                     headerUpdateControl
@@ -4802,7 +4802,7 @@ struct PanelView: View {
     }
 
     static var displayVersion: String {
-        guard Updater.isLocalBuild else { return "Jack's Tokei " + Updater.releaseTag }
+        guard Updater.isLocalBuild else { return Updater.releaseTag }
         return Updater.releaseTag + "+ · " + L("含 %@ 精选修复", "v1.0.60")
     }
 

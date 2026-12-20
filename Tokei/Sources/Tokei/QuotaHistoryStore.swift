@@ -105,6 +105,7 @@ final class QuotaHistoryStore: ObservableObject {
     // once a day instead of rewriting a month of snapshots every minute.
     private let archiveURL: URL?
     private var archive: [QuotaHistoryPoint] = []
+    private var displayArchive: [QuotaHistoryPoint] = []
     private var rotatedDay: Int?
     private let persistenceQueue = DispatchQueue(label: "tokei.history.persistence", qos: .utility)
     private var state: QuotaHistoryState
@@ -120,6 +121,7 @@ final class QuotaHistoryStore: ObservableObject {
             do {
                 archive = try JSONDecoder().decode([QuotaHistoryPoint].self,
                     from: Data(contentsOf: archiveURL)).sorted { $0.timestamp < $1.timestamp }
+                displayArchive = Self.codexReadingsForDisplay(archive)
             } catch {
                 // Preserve a damaged archive for recovery.
                 rotatedDay = -1
@@ -128,7 +130,46 @@ final class QuotaHistoryStore: ObservableObject {
         }
         retentionSeconds = max(24, retentionHours) * 60 * 60
         state = Self.loadState(from: fileURL)
-        points = state.points.sorted { $0.timestamp < $1.timestamp }
+        state.points.sort { $0.timestamp < $1.timestamp }
+        points = Self.codexReadingsForDisplay(state.points)
+    }
+
+    /// Keep the raw snapshots on disk. All charts and statistics share this view.
+    /// A repeated cached observation is one reading, even across several minutes.
+    static func codexReadingsForDisplay(_ raw: [QuotaHistoryPoint]) -> [QuotaHistoryPoint] {
+        guard raw.count >= 3 else { return raw }
+        var result = raw
+        var index = 1
+        while index < raw.count - 1 {
+            let first = index
+            let sample = raw[index]
+            index += 1
+            guard let at = sample.codexReadingAt, let reset = sample.codexWeekResetAt,
+                  let value = sample.codexWeekRemaining, value < 100, value >= 0, reset > at else { continue }
+            while index < raw.count && raw[index].codexReadingAt == at
+                && raw[index].codexWeekResetAt == reset && raw[index].codexWeekRemaining == value {
+                index += 1
+            }
+            guard index < raw.count else { break }
+            let before = raw[first - 1], after = raw[index]
+            guard let left = before.codexReadingAt, let right = after.codexReadingAt,
+                  left > 0, left < at, at < right, right - left <= 360,
+                  let prior = before.codexWeekRemaining, prior == after.codexWeekRemaining,
+                  let deadline = before.codexWeekResetAt, let next = after.codexWeekResetAt,
+                  min(deadline, next) > right, abs(deadline - next) <= 120 else { continue }
+            // A retired deadline sandwiched between matching new readings, or
+            // a small same-window rebound. Never erase a refill or a new deadline.
+            let retired = reset < min(deadline, next) - 600 && value < prior
+            let rebound = abs(reset - deadline) <= 2 && abs(reset - next) <= 2
+                && value > prior && value - prior <= 3
+            guard retired || rebound else { continue }
+            for i in first..<index {
+                result[i].codexWeekRemaining = nil
+                result[i].codexWeekResetAt = nil
+                result[i].codexReadingAt = nil
+            }
+        }
+        return result
     }
 
     func record(_ capture: QuotaCapture, at date: Date = Date()) {
@@ -140,8 +181,8 @@ final class QuotaHistoryStore: ObservableObject {
         let cutoff = minute - retentionSeconds
         var changed = false
 
-        if let first = points.first, first.timestamp < cutoff {
-            points.removeFirst(points.prefix { $0.timestamp < cutoff }.count)
+        if let first = state.points.first, first.timestamp < cutoff {
+            state.points.removeFirst(state.points.prefix { $0.timestamp < cutoff }.count)
             changed = true
         }
 
@@ -216,20 +257,20 @@ final class QuotaHistoryStore: ObservableObject {
             !incoming.codexActivity.isEmpty
 
         if hasUsefulData {
-            if let lastIndex = points.indices.last, points[lastIndex].timestamp == minute {
-                let merged = merge(points[lastIndex], with: incoming)
-                if merged != points[lastIndex] {
-                    points[lastIndex] = merged
+            if let lastIndex = state.points.indices.last, state.points[lastIndex].timestamp == minute {
+                let merged = merge(state.points[lastIndex], with: incoming)
+                if merged != state.points[lastIndex] {
+                    state.points[lastIndex] = merged
                     changed = true
                 }
             } else {
-                points.append(incoming)
+                state.points.append(incoming)
                 changed = true
             }
         }
 
         if changed || nextClaudeBaseline.changed || nextCodexBaseline.changed {
-            state.points = points
+            if changed { points = Self.codexReadingsForDisplay(state.points) }
             saveState()
         }
     }
@@ -241,7 +282,8 @@ final class QuotaHistoryStore: ObservableObject {
         let upper = minute - max(0, retentionSeconds - 2 * 86400)
         let first = points.first?.timestamp ?? Int.max
         archive = archive.filter { $0.timestamp >= cutoff && $0.timestamp < first }
-            + points.filter { $0.timestamp >= cutoff && $0.timestamp < upper }
+            + state.points.filter { $0.timestamp >= cutoff && $0.timestamp < upper }
+        displayArchive = Self.codexReadingsForDisplay(archive)
         rotatedDay = day
         guard !archive.isEmpty || FileManager.default.fileExists(atPath: url.path) else { return }
         persistenceQueue.async { [archive] in
@@ -266,7 +308,7 @@ final class QuotaHistoryStore: ObservableObject {
         let lo = Int(start.timeIntervalSince1970.rounded(.up))
         let hi = Int(end.timeIntervalSince1970)
         let boundary = points.first?.timestamp ?? Int.max
-        var result = lo < boundary ? archive.filter {
+        var result = lo < boundary ? displayArchive.filter {
             $0.timestamp >= lo && $0.timestamp < boundary && $0.timestamp <= hi
         } : []
         result.append(contentsOf: points.filter { $0.timestamp >= lo && $0.timestamp <= hi })

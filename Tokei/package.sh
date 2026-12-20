@@ -9,9 +9,9 @@ if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     exit 1
 fi
 
-# 本地版把修订时间单独写入 Info.plist，更新检查保留上游基线。
-# 允许测试和可复现打包显式指定日期。
-BUILD_DATE="${TOKEI_BUILD_DATE:-$(date '+%Y.%m.%d')}"
+# 一次读取北京时间，避免跨午夜时日期和分钟不一致。测试仍可指定日期。
+BUILD_TIME="$(TZ=Asia/Shanghai date '+%Y.%m.%d %H:%M')"
+BUILD_DATE="${TOKEI_BUILD_DATE:-${BUILD_TIME% *}}"
 if [[ ! "$BUILD_DATE" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}$ ]]; then
     echo "构建日期格式无效，应为 YYYY.MM.DD: $BUILD_DATE" >&2
     exit 1
@@ -50,7 +50,7 @@ BUILD_NUMBER="$VERSION"
 if [[ "$LOCAL_BUILD" == true ]]; then
     BUILD_NUMBER="$BUILD_DATE"
 fi
-BUILD_DATE="$BUILD_DATE $(date '+%H:%M')"
+BUILD_DATE="$BUILD_DATE ${BUILD_TIME#* }"
 
 # 通用二进制：Apple 芯片和 Intel 各编一份再用 lipo 合成（issue #13）。
 # 不走 `--arch arm64 --arch x86_64`：那条路要完整 Xcode 的 xcbuild，

@@ -5090,6 +5090,65 @@ def _codex_backfill_generation(entries, session_groups, today):
     return changed
 
 
+def _codex_week_slot(limits):
+    for name in ("primary", "secondary"):
+        slot = (limits or {}).get(name)
+        if not isinstance(slot, dict):
+            continue
+        minutes = slot.get("window_minutes")
+        if minutes == 10080 or (minutes is None and name == "secondary"):
+            used, reset = slot.get("used_percent"), slot.get("resets_at")
+            if (type(used) in (int, float) and 0 <= used <= 100
+                    and type(reset) in (int, float) and math.isfinite(reset) and reset > 0):
+                return name, slot
+    return None, None
+
+
+def _codex_same_week_reading(left, right):
+    _, a = _codex_week_slot(left)
+    _, b = _codex_week_slot(right)
+    return (a is not None and b is not None and left.get("plan_type") == right.get("plan_type")
+            and a["used_percent"] == b["used_percent"] and abs(a["resets_at"] - b["resets_at"]) <= 2)
+
+
+def _codex_resolve_week(entry, entries, live, at):
+    """会话恢复可能给旧周额度贴上新时间。仅替换有独立证据的周窗口，保留最新 5h。"""
+    limits = entry["limits"]
+    name, week = _codex_week_slot(limits)
+    since = _iso_to_epoch(entry.get("week_since"))
+    if not week or not at or not since or since >= at or week["resets_at"] <= at:
+        return limits, at
+    used, reset = week["used_percent"], week["resets_at"]
+    if used == 0:  # 新到的满额读数绝不回退
+        return limits, at
+
+    def candidates():
+        if live:
+            yield live[0], live[2]
+        for other in entries:
+            if other is entry or not other.get("limits_ts"):
+                continue
+            if other["limits_ts"] <= entry["week_since"]:
+                continue
+            yield other["limits"], _iso_to_epoch(other["limits_ts"])
+
+    best, observed = None, since
+    for other, timestamp in candidates():
+        if not timestamp or not observed < timestamp < at or at - timestamp > _CODEX_QUOTA_TTL:
+            continue
+        _, prior = _codex_week_slot(other)
+        if not prior or entry.get("plan") != other.get("plan_type") or prior["resets_at"] <= at:
+            continue
+        delta = prior["resets_at"] - reset
+        retired = delta > 600 and used > prior["used_percent"]
+        rebound = abs(delta) <= 2 and 0 < prior["used_percent"] - used <= 3
+        if retired or rebound:
+            best, observed = prior, timestamp
+    if best is None:
+        return limits, at
+    return {**limits, name: best}, int(observed)
+
+
 def scan_codex(bounds, cache, local_only=False):
     ledger_touch("codex")
     fc = cache.setdefault("codex", {})
@@ -5174,6 +5233,7 @@ def scan_codex(bounds, cache, local_only=False):
                 events = []
                 session_id, forked_from_id, history_base = _codex_session_meta(f)
                 file_limits = None; file_limits_ts = None; file_plan = None
+                week_since = None
                 file_g_limits = None; file_g_ts = None; file_g_plan = None
                 file_r_limits = None; file_r_ts = None
                 file_last_total = None
@@ -5191,6 +5251,7 @@ def scan_codex(bounds, cache, local_only=False):
                 # 老缓存没有这个键时保持「未知」，由 _codex_page_key 按需补读。
                 history_base = entry.get("history_base", _CODEX_UNKNOWN)
                 file_limits = entry.get("limits"); file_limits_ts = entry.get("limits_ts")
+                week_since = entry.get("week_since") or file_limits_ts
                 file_plan = entry.get("plan")
                 file_g_limits = entry.get("g_limits"); file_g_ts = entry.get("g_ts")
                 file_g_plan = entry.get("g_plan")
@@ -5309,6 +5370,8 @@ def scan_codex(bounds, cache, local_only=False):
                             file_g_limits = rl
                             file_g_plan = rl.get("plan_type")
                         if rl.get("limit_id") == "codex" and (file_limits_ts is None or ts_iso > file_limits_ts):
+                            if not week_since or not _codex_same_week_reading(rl, file_limits):
+                                week_since = ts_iso
                             file_limits_ts = ts_iso
                             file_limits = rl
                             file_plan = rl.get("plan_type")
@@ -5394,6 +5457,7 @@ def scan_codex(bounds, cache, local_only=False):
                 "deduped_days": deduped_days,
                 "session_id": session_id, "forked_from_id": forked_from_id,
                 "limits": file_limits, "limits_ts": file_limits_ts, "plan": file_plan,
+                "week_since": week_since,
                 "g_limits": file_g_limits, "g_ts": file_g_ts, "g_plan": file_g_plan,
                 "reserve_limits": file_r_limits, "reserve_limits_ts": file_r_ts,
                 "last_total": file_last_total, "prev_total_key": prev_total_key,
@@ -5578,11 +5642,13 @@ def scan_codex(bounds, cache, local_only=False):
 
     # Find latest limits across all cached files
     latest_limits = None; latest_ts = None; plan_type = None
+    latest_entry = None
     reserve_limits = None; reserve_ts = None
     g_limits = None; g_ts = None
     for entry in fc.values():
         if entry.get("limits_ts"):
             if latest_ts is None or entry["limits_ts"] > latest_ts:
+                latest_entry = entry
                 latest_ts = entry["limits_ts"]
                 latest_limits = entry["limits"]
                 plan_type = entry["plan"]
@@ -5606,12 +5672,12 @@ def scan_codex(bounds, cache, local_only=False):
     # live_updated 只在 if live 分支内有定义,先在外面兜底。
     limits_updated = _iso_to_epoch(selected_limits_ts)
     live = None if local_only else fetch_codex_live_limits()
-    if live:
-        live_limits, live_plan, live_updated = live
-        if _codex_live_snapshot_is_current(live_updated, selected_limits_ts):
-            latest_limits = live_limits
-            plan_type = live_plan or (live_limits or {}).get("plan_type") or plan_type
-            limits_updated = int(live_updated)
+    if live and _codex_live_snapshot_is_current(live[2], selected_limits_ts):
+        latest_limits, live_plan, live_updated = live
+        plan_type = live_plan or (latest_limits or {}).get("plan_type") or plan_type
+        limits_updated = int(live_updated)
+    elif latest_entry and latest_limits is latest_entry.get("limits"):
+        latest_limits, limits_updated = _codex_resolve_week(latest_entry, fc.values(), live, limits_updated)
 
     # 窗口翻篇后本机又消耗了多少 —— 用来区分「确实回满了」和「读数已经失真」。
     # now_epoch=0 让映射函数只做槽位归类,不触发过期处理。
@@ -20951,7 +21017,8 @@ def _record_local_quota_readings(payload, now=None):
         _save_quota_anchors(anchors)
 
 
-def _record_quota_anchor(anchors, tool, reset, used, now, confirmed_reset=False, window="week", corrections=None):
+def _record_quota_anchor(anchors, tool, reset, used, now, confirmed_reset=False, window="week",
+                         corrections=None, first_seen=None):
     """记下一次额度读数。同一个锚点只留一条,used 取见过的最大值。
 
     额度从有消耗的旧窗口回到 0%,同时 reset 前移到新窗口,已经足以确认提前重置。
@@ -20960,6 +21027,8 @@ def _record_quota_anchor(anchors, tool, reset, used, now, confirmed_reset=False,
     """
     window = window if window in ("week", "month") else "week"
     used = float(used or 0)
+    if type(first_seen) not in (int, float) or not 0 < first_seen <= now:
+        first_seen = now
     rows = anchors.setdefault(tool, [])
     previous = [
         row for row in rows
@@ -20972,7 +21041,18 @@ def _record_quota_anchor(anchors, tool, reset, used, now, confirmed_reset=False,
         (latest_previous and
          latest_previous.get("max_used", 0) >= _QUOTA_CYCLE_MIN_USED_PCT)
     )
+    # A refill may be closer than the normal countdown jitter. Match its own
+    # deadline first so subsequent observations cannot fall back to the old one.
+    if tool == "codex":
+        rows = sorted(rows, key=lambda r: abs(r["reset"] - reset))
     for row in rows:
+        if (tool == "codex" and 2 < reset - row["reset"] <= _QUOTA_ANCHOR_JITTER
+                and row.get("max_used", 0) >= _QUOTA_CYCLE_MIN_USED_PCT
+                and row.get("last_seen", 0) < first_seen
+                and abs(first_seen + _QUOTA_WEEK_HOURS * 3600 - reset) <= _QUOTA_ANCHOR_JITTER
+                and (used == 0 or confirmed_reset and used < row["max_used"])):
+            confirmed_reset = True
+            continue
         # A fresh continuing window cannot refill without a drop in usage.
         # Keep its established reset through brief countdown corrections.
         correction = (
@@ -20991,17 +21071,20 @@ def _record_quota_anchor(anchors, tool, reset, used, now, confirmed_reset=False,
                 now > row.get("last_seen", 0) or
                 (confirmed_reset and not row.get("confirmed_reset"))
             )
+            if 0 < first_seen < row.get("first_seen", 0):
+                row["first_seen"] = int(first_seen)
+                changed = True
             row["window"] = window
             row["max_used"] = max(row.get("max_used", 0), used)
             row["last_seen"] = max(row.get("last_seen", 0), now)
             if confirmed_reset:
                 row["confirmed_reset"] = True
             return changed
-    row = {"reset": reset, "first_seen": now, "last_seen": now, "max_used": used,
+    row = {"reset": reset, "first_seen": int(first_seen), "last_seen": now, "max_used": used,
            "window": window}
     if confirmed_reset:
         row["confirmed_reset"] = True
-    rows.append(row)
+    anchors[tool].append(row)
     return True
 
 
@@ -21026,7 +21109,7 @@ def _merge_quota_anchors(anchors, incoming):
                 anchors, tool, int(reset),
                 used if isinstance(used, (int, float)) else 0,
                 int(seen) if isinstance(seen, (int, float)) else 0,
-                confirmed_reset=row.get("confirmed_reset") is True,
+                confirmed_reset=row.get("confirmed_reset") is True, first_seen=row.get("first_seen"),
                 window=row.get("window", "week") if row.get("window") in ("week", "month") else "week")
     return anchors
 
@@ -21064,7 +21147,19 @@ def _quota_cycle_observations(rows):
     return sorted(kept, key=lambda r: int(r.get("reset", 0)))
 
 
-def _quota_anchor_cycles(anchors, tool, limit, now):
+def _codex_idle_drift(rows, start, stop):
+    """满额空闲时，Codex 的七天倒计时会随每次查询一起后移。"""
+    week = _QUOTA_WEEK_HOURS * 3600
+    trail = sorted((r for r in rows if r.get("window", "week") == "week"
+                    and start + week <= r["reset"] <= stop + week), key=lambda r: r["reset"])
+    # 至少两次中间观测。缺记录、出现消耗或停采过久都保留分界。
+    return (len(trail) >= 4 and all(r.get("max_used") == 0 for r in trail[:-1])
+            and all(abs(r.get("first_seen", 0) + week - r["reset"]) <= _QUOTA_ANCHOR_JITTER
+                    for r in trail)
+            and all(b["reset"] - a["reset"] <= 20 * 60 for a, b in zip(trail, trail[1:])))
+
+
+def _quota_anchor_cycles(anchors, tool, limit, now, *, combine_idle=True):
     """→ [(start, end, max_used, 是否进行中, window)]，最新的排最前。
 
     按 reset 排序而不是按观测顺序:陈旧的会话记录偶尔会抢赢新记录,
@@ -21114,6 +21209,11 @@ def _quota_anchor_cycles(anchors, tool, limit, now):
             # 读数断了就不会再有新锚点,最后一条也可能早已过期 —— 那是历史,不是进行中。
             # 但「进行中」仍只能是最后一条:多标一条会被前端当成当前卡片,另一条就没了。
             current = index + 1 == len(rows) and reset > now
+            if (combine_idle and tool == "codex" and window == "week" and cycles
+                    and cycles[-1][1] == start and cycles[-1][2] == 0 and cycles[-1][4] == "week"
+                    and _codex_idle_drift(anchors[tool], cycles[-1][0], start)):
+                # 保留真实回满的起点及开始使用后确定的截止时间，原始锚点仍分别存储。
+                start = cycles.pop()[0]
             cycles.append((start, end, row.get("max_used", 0), current, window))
     return cycles[-limit:][::-1]
 
@@ -21147,16 +21247,17 @@ def _reconcile_quota_anchor_peaks(anchors, boundaries, now):
                     or type(remaining) not in (int, float) or not math.isfinite(remaining)
                     or not 0 <= remaining <= 100):
                 continue
-            samples.append((timestamp, 100 - remaining))
+            # 旧会话的记录时间可能落在新周期内，周期归属仍由它自己的 reset 决定。
+            sample_reset = point.get("codexWeekResetAt") if tool == "codex" else None
+            samples.append((timestamp, 100 - remaining, sample_reset))
         for start, end, _used, _current, window in _quota_anchor_cycles(
-                boundaries, tool, _QUOTA_CYCLE_HISTORY, now):
+                boundaries, tool, _QUOTA_CYCLE_HISTORY, now, combine_idle=False):
             if window != "week":
                 continue
             reset = start + span
             # peer 提供边界可避免跨周期归错；只补本机已有的锚点，不把 peer 的账回写。
-            own = next((row for row in anchors.get(tool, [])
-                        if abs(int(row["reset"]) - reset) <= _QUOTA_ANCHOR_JITTER), None)
-            if own is None:
+            own = min(anchors.get(tool, []), key=lambda r: abs(int(r["reset"]) - reset), default=None)
+            if own is None or abs(int(own["reset"]) - reset) > _QUOTA_ANCHOR_JITTER:
                 continue
             # A calculated start can precede the first reading of a re-anchored window.
             # Untagged minute samples before the first observation may belong to the old reset.
@@ -21164,8 +21265,10 @@ def _reconcile_quota_anchor_peaks(anchors, boundaries, now):
             observed_start = (max(start, first_seen)
                               if type(first_seen) in (int, float) and math.isfinite(first_seen)
                               else start)
-            observed = [(timestamp, used) for timestamp, used in samples
-                        if observed_start <= timestamp < min(end, now + 1)]
+            observed = [(timestamp, used) for timestamp, used, sample_reset in samples
+                        if observed_start <= timestamp < min(end, now + 1)
+                        and (type(sample_reset) not in (int, float)
+                             or sample_reset >= reset - _QUOTA_ANCHOR_CORRECTION)]
             if not observed:
                 continue
             peak = max(used for _timestamp, used in observed)

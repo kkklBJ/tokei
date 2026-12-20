@@ -119,7 +119,8 @@ class UpdaterSecurityTests(unittest.TestCase):
         # 版本号旁边直接是带文字的「检查更新」，检查、升级、下载进度都在这个按钮上。
         header_start = panel.index("var settingsHeader: some View")
         header = panel[header_start:panel.index("func settingsSection<C: View>", header_start)]
-        version = header.index('Text("\\(Self.displayVersion) · \\(Self.buildVersion)")')
+        self.assertIn('guard Updater.isLocalBuild else { return Updater.releaseTag }', panel)
+        version = header.index('Text(Updater.isLocalBuild ? "\\(Self.displayVersion) · \\(Self.buildVersion)" : Self.displayVersion)')
         self.assertLess(version, header.index("headerUpdateControl", version))
         control_start = panel.index("private var headerUpdateControl: some View")
         control = panel[control_start:panel.index("private func headerUpdateButton", control_start)]

@@ -15,6 +15,7 @@ struct QuotaHistoryStoreCheck {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let base = Date(timeIntervalSince1970: 1_800_000_000)
+        try checkCodexReplay(directory: directory, base: base)
         let samples = (0...60).map { i in
             QuotaHistoryPoint(timestamp: 1_800_000_000 + i * 60, codexWeekRemaining: i == 60 ? 88 : 89)
         } + [QuotaHistoryPoint(timestamp: 1_800_003_660, codexWeekRemaining: 100),
@@ -144,6 +145,46 @@ struct QuotaHistoryStoreCheck {
         try checkDailyConsumption()
         try checkCodexDailyConsumptionIgnoresRebounds()
         print("quota history store checks passed")
+    }
+
+    private static func checkCodexReplay(directory: URL, base: Date) throws {
+        let url = directory.appendingPathComponent("replay.json")
+        let store = QuotaHistoryStore(fileURL: url)
+        let start = Int(base.timeIntervalSince1970)
+        let old = start + 86400, new = start + 604800
+        func capture(_ i: Int, _ value: Double, _ reset: Int) {
+            let at = start + 60 * i
+            store.record(QuotaCapture(claudeWeekRemaining: 73, codexWeekRemaining: value,
+                                     codexWeekResetAt: reset, codexReadingAt: at),
+                         at: Date(timeIntervalSince1970: Double(at)))
+        }
+        capture(0, 0, old)
+        capture(1, 100, new)
+        capture(2, 0, old)
+        capture(3, 100, new + 1)
+        capture(4, 72, new)
+        capture(5, 74, new)
+        capture(6, 72, new)
+        store.flushPendingWrites()
+        struct Saved: Decodable { let points: [QuotaHistoryPoint] }
+        let disk = try JSONDecoder().decode(Saved.self, from: Data(contentsOf: url))
+        try expect(disk.points[2].codexWeekRemaining == 0, "preserve raw replay evidence")
+        for view in [store, QuotaHistoryStore(fileURL: url)] {
+            let rows = view.points
+            try expect(rows.compactMap(\.codexWeekRemaining) == [0, 100, 100, 72, 72],
+                       "exclude the retired window and isolated same-cycle bounce")
+            try expect(rows.count == 7 && rows[2].claudeWeekRemaining == 73,
+                       "preserve the minute and other tools")
+            let chart = QuotaHistoryProjection(points: rows, tool: .codex)
+            try expect(chart.recoveryEvents.count == 1 && chart.dropEvents.map(\.drop) == [28],
+                       "keep only the real refill and actual consumption")
+        }
+        capture(7, 100, new + 600)
+        capture(8, 72, new + 600)
+        capture(9, 74, new + 900)
+        capture(10, 72, new + 600)
+        try expect(store.points[7].codexWeekRemaining == 100 && store.points[9].codexWeekRemaining == 74,
+                   "do not suppress a real refill or a forward change of deadline")
     }
 
     private static func checkRecovery() throws {
