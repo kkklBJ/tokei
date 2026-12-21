@@ -42,6 +42,21 @@ struct QuotaDetailCheck {
         let oldCache = QuotaDetailRepository(fileURL: URL(fileURLWithPath: CommandLine.arguments[1]))
         expect(oldCache.payload?.cycles.first?.tokens == 100, "keep cached tokens")
         expect(oldCache.payload?.cycles.first?.used_pct == nil, "hide old peak")
+        var empty = monthly
+        empty.tool = "codex"
+        empty.window = "week"
+        empty.current = false
+        empty.end = empty.start + 600
+        empty.used_pct = 0
+        empty.devices = [:]
+        empty.tokens = 0
+        empty.cost = 0
+        expect(empty.isEmptyShortWeek, "empty short Codex week can collapse")
+        empty.used_pct = 1
+        expect(!empty.isEmptyShortWeek, "a small real draw stays visible")
+        empty.used_pct = 0
+        empty.tokens = 1
+        expect(!empty.isEmptyShortWeek, "rounded percentages cannot hide token use")
         var ended = monthly
         ended.projection_available = false
         expect(ended.projectedTotal == nil && ended.projectedCost == nil, "disabled projection")

@@ -70,7 +70,8 @@ struct PanelView: View {
     /// 离屏截图（--expand-models）时把按模型列表全部展开，方便检查明细行。
     static var expandModelsForShot = false
     @State private var mode: PanelMode = PanelView.initialMode
-    @State private var insight: InsightPage = .quota
+    static var initialInsight: InsightPage = .quota
+    @State private var insight: InsightPage = PanelView.initialInsight
     @AppStorage("quotaHistoryTool") private var selectedQuotaTool: QuotaHistoryTool = .codex
     @State private var expandCodex = false
     @State private var showInactiveTools = false
@@ -329,6 +330,7 @@ struct PanelView: View {
                 case .daily: DailyTokenHistoryView(store: store)
                 case .quota, .cycles:
                     QuotaHistoryView(history: store.quotaHistory, onLoad: store.loadQuotaDetail,
+                                     codexCredits: showCodex ? store.usage?.codex.creditStats : nil,
                                      cyclesOnly: insight == .cycles,
                                      renderChart: !scrollable || store.popoverVisible)
                 }
@@ -818,6 +820,9 @@ struct PanelView: View {
             VStack(alignment: .leading, spacing: 12) {
                 cardHeadPlain(item.name, tint: item.tint, toolID: item.id, range: .today)
                 todayMetrics(item, usage: usage)
+                if item.id == "codex", let stats = usage.codex.overviewCredits() {
+                    CodexCreditRow(stats: stats)
+                }
                 if primary && (item.id == "claude" || item.id == "gemini") {
                     let tool: QuotaHistoryTool = item.id == "claude" ? .claude : .gemini
                     ProviderPerformanceTable(perf: todayMetrics(item, usage: usage).perf, hourly: localHour(tool), tint: item.tint)
@@ -936,6 +941,7 @@ struct PanelView: View {
                 CodexHeadline(store: store, range: x.todayOverview, loadPreview: true) {
                     openTrend(.speed, tool: .codex)
                 }
+                if let stats = x.overviewCredits() { CodexCreditRow(stats: stats) }
                 weeklyCapacity("codex", reset: x.rw, used: x.pw, stale: x.pw_stale, tint: Theme.codex)
                 TodayTrends(store: store, history: store.quotaHistory, tool: .codex, usage: u) { page in
                     openTrend(page, tool: .codex)
@@ -989,6 +995,9 @@ struct PanelView: View {
             }
             if hasQuotaData {
                 thinDivider
+            }
+            if !detailsOnly, sel == .today, x.todayOverview.tokens == 0, let stats = x.overviewCredits() {
+                CodexCreditRow(stats: stats)
             }
             if let p5 = x.p5 {
                 quotaRow(title: L("5h 剩余"), pct: 100 - p5, reset: x.r5,

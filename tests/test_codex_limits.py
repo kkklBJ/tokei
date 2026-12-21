@@ -464,6 +464,89 @@ def _epoch(year, month, day, hour=0, minute=0):
     return int(datetime(year, month, day, hour, minute).timestamp())
 
 
+class CodexCreditTests(unittest.TestCase):
+    today = datetime(2026, 8, 12).date()
+
+    def test_weighted_astra_only_including_today(self):
+        def day(**counts):
+            return {"models": {"openai/gpt-6.3-astra": counts, "other": {"out": 999999}}}
+        days = {"2026-08-05": day(out=9000), "2026-08-06": day(cr=1000000),
+                "2026-08-12": day(**{"in": 100000, "out": 10000, "reason": 5000})}
+        # 10 + 20 + 10 credits; reasoning is already part of output.
+        self.assertEqual(USAGE._astra_credit_capacity(days, self.today, 80), 2220000)
+        self.assertIsNone(USAGE._astra_credit_capacity({}, self.today, 80))
+        self.assertEqual(USAGE._astra_credit_capacity(days, self.today, 0), 0)
+
+    def test_balance_endpoints_replay_topup_and_missing(self):
+        cache = {}
+        stats = USAGE._CodexCredits(cache, self.today, "a")
+        def point(day, value, hour=10):
+            stats.observe({"credits": {"balance": value}}, _epoch(2026, 8, day, hour))
+        for invalid in (True, "nan", "inf", -5, "", None):
+            point(12, invalid)
+        stats.observe({"credits": {"unlimited": True, "balance": 7}}, _epoch(2026, 8, 12))
+        self.assertIsNone(stats.summary({}))
+        point(12, "0")
+        self.assertIsNone(stats.summary({})["today"])
+        point(5, "60.25")
+        point(11, "20.5")
+        point(12, "0")
+        point(4, 12345)
+        stats.summary({})
+        stats = USAGE._CodexCredits(cache, self.today, "a")
+        self.assertEqual(stats.summary({})["balance"], 0)
+        self.assertEqual(stats.summary({})["today"], 20.5)
+        self.assertEqual(stats.summary({})["week"], 60.25)
+        point(12, 30, 11)
+        self.assertEqual(stats.summary({})["today"], 0)
+        self.assertEqual(stats.summary({})["week"], 30.25)
+        self.assertIsNone(USAGE._CodexCredits(cache, self.today, "b").summary({}))
+        local = {"codex": {"credit_stats": stats.summary({}), "pw": 100}}
+        self.assertEqual(USAGE._sync_safe_usage_payload(local), {"codex": {"pw": 100}})
+        self.assertIn("credit_stats", local["codex"])
+
+    def test_warm_cache_and_incremental_scans(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(USAGE, "CODEX_DIR", tmp), \
+                mock.patch.object(USAGE, "CODEX_ARCHIVED_DIR", str(Path(tmp, "archive"))), \
+                mock.patch.object(USAGE, "CODEX_AUTH", str(Path(tmp, "auth.json"))):
+            Path(USAGE.CODEX_AUTH).write_text(json.dumps({"access_token": "sample", "account_id": "a"}))
+            path = Path(tmp, "rollout-new.jsonl")
+            today = datetime.now().date()
+            def event(hour, balance):
+                return json.dumps({"timestamp": datetime.combine(today, datetime.min.time())
+                                   .replace(hour=hour).astimezone().isoformat(),
+                                   "type": "event_msg", "payload": {"type": "token_count",
+                                   "rate_limits": {"limit_id": "codex", "credits": {"balance": balance}}}})
+            path.write_text(json.dumps({"type": "session_meta", "payload": {"creator_account_id": "a"}})
+                            + "\n" + event(1, "13.25") + "\n" + event(2, "10") + "\n")
+            cache = {}
+            bounds = USAGE.range_bounds()
+            def scan():
+                return USAGE.scan_codex(bounds, cache, local_only=True)["credit_stats"]
+            self.assertEqual(scan()["today"], 3.25)
+            cache.pop("_codex_credits")
+            entry = next(iter(cache["codex"].values()))
+            entry.pop("credit_owner")
+            entry.pop("credit_scanned")
+            stats = USAGE._CodexCredits(cache, today, USAGE._codex_auth_context(
+                {"access_token": "sample", "account_id": "a"})["account_key"])
+            stats.backfill_budget = 0
+            stats.backfill(str(path), entry)
+            self.assertTrue(stats.pending)
+            self.assertIsNone(stats.summary({})["week"])
+            self.assertEqual(scan()["today"], 3.25)
+            with path.open("a") as file:
+                file.write(event(3, "9") + "\n")
+            self.assertEqual(scan()["week"], 4.25)
+            self.assertEqual(scan()["week"], 4.25)
+            live = ({"credits": {"balance": "8.5"}}, "pro", bounds["today"].timestamp() + 14400)
+            with mock.patch.object(USAGE, "fetch_codex_live_limits", return_value=live):
+                self.assertEqual(USAGE.scan_codex(bounds, cache)["credit_stats"]["today"], 4.75)
+            with mock.patch.object(USAGE, "_codex_is_custom_provider", return_value=True):
+                self.assertIsNone(scan())
+
+
 class CodexUsedSinceTests(unittest.TestCase):
     def days(self):
         boundary = [0] * 24

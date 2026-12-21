@@ -568,6 +568,51 @@ usage._record_local_quota_readings({'codex': {'pw': 100, 'rw': int(sys.argv[3])}
 
 
 class HistoryQuotaPeakTests(unittest.TestCase):
+    def test_raw_week_peak_requires_matching_deadline_and_time(self):
+        start = 5 * WEEK
+        reset = start + WEEK
+        anchors = {"codex": [_anchor(reset, 5, start + 10), _anchor(reset + 90, 2, start + 90)]}
+        peaks = {}
+        for offset, used in [(10, 7), (20, 7), (25, 3)]:
+            USAGE._codex_record_week_peak(peaks, {"secondary": {
+                "window_minutes": 10080, "used_percent": used, "resets_at": reset}}, start + offset)
+        self.assertEqual(peaks[str(reset)], [start + 10, 7])
+        rows = [(start + 10, 7, reset), (start + 95, 100, reset),
+                (start + 20, 44, reset + 90), (start + 100, 3, reset + 90)]
+        with mock.patch.object(USAGE, "_load_quota_history_points", return_value=[]):
+            self.assertTrue(USAGE._reconcile_quota_anchor_peaks(anchors, anchors, start + 110, rows))
+            self.assertFalse(USAGE._reconcile_quota_anchor_peaks(anchors, anchors, start + 110, rows))
+        self.assertEqual([a["max_used"] for a in anchors["codex"]], [7, 3])
+
+    def test_idle_join_requires_continuous_full_observations_and_no_usage(self):
+        start = 5 * WEEK
+        times = [start + i * 1206 for i in range(5)]
+        stop = times[-1]
+        rows = [_anchor(ts + WEEK, 0, ts) for ts in times]
+        rows[0].update(confirmed_reset=True, max_used=1, last_seen=stop + 3000)
+        rows[-1].update(max_used=18, first_seen=stop + 600, last_seen=stop + 2400)
+        samples = [{"codexReadingAt": ts, "codexWeekResetAt": ts + WEEK,
+                    "codexWeekRemaining": 100} for ts in times]
+        samples[-1]["codexReadingAt"] += 600
+
+        def detail(tokens=0):
+            with mock.patch.object(USAGE, "_quota_detail_inputs", return_value=({}, {})), \
+                 mock.patch.object(USAGE, "_quota_device_ledgers", return_value=([], [])), \
+                 mock.patch.object(USAGE, "_quota_cycle_specs", return_value=(["codex"], [], {"codex": rows})), \
+                 mock.patch.object(USAGE, "_quota_window_tokens", return_value=(tokens, {}, False, 0)), \
+                 mock.patch.object(USAGE, "_load_quota_history_points", return_value=samples):
+                return USAGE.build_quota_detail()["cycles"]
+        self.assertEqual([c["start"] for c in detail()], [start])
+        self.assertEqual(len(detail(tokens=1)), 2)
+        samples[1]["codexWeekRemaining"] = 99
+        self.assertEqual(len(detail()), 2)
+        samples[1]["codexWeekRemaining"] = 100
+        rows[0]["idle_full_readings"] = samples.copy()
+        samples.clear()
+        self.assertEqual(len(detail()), 1)
+        rows[0].pop("idle_full_readings")
+        self.assertEqual(len(detail()), 2)
+
     def test_old_codex_window_cannot_inflate_the_new_peak(self):
         start = 5 * WEEK
         anchors = {"codex": [_anchor(start + WEEK, 4, start)]}

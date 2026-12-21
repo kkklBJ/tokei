@@ -775,3 +775,13 @@
 "~/Applications 已有此应用。请退出当前副本，从该文件夹打开应用再更新。" = "A copy already exists in ~/Applications. Quit this copy, open the one in that folder, then update it.";
 "安装新版到 ~/Applications" = "Install update in ~/Applications";
 "安装到个人目录" = "Install for me";
+
+"Codex 积分" = "Codex credits";
+"积分余额" = "Credits left";
+"今日净消耗" = "Net today";
+"近 7 天净消耗" = "Net · 7 days";
+"6.3 Astra 预估" = "6.3 Astra est.";
+"积分读数更新于 %@" = "Credits updated %@";
+"按账户余额净下降统计，充值会抵消消耗。按本机近 7 天 GPT-6.3 Astra 的输入、缓存读取和输出比例估算剩余积分可用的 Token，含今天。样本不足时显示横线。" = "Net spend is the drop in account balance after top-ups. Estimated tokens use the local GPT-6.3 Astra mix of fresh input, cache reads and output over seven days including today. A dash means insufficient data.";
+"隐藏无消耗的短周期" = "Hide short cycles with no usage";
+"显示 %@ 个无消耗的短周期" = "Show %@ short cycles with no usage";

@@ -35,6 +35,25 @@ struct UsageCardOrderingCheck {
               quota.geminiWindow("5h", now: 1001) == nil
         else { throw CheckFailure.mismatch("Gemini shared window isolation") }
         var codex = fixture.usage.codex
+        var sample = codex
+        sample.creditStats = CodexCreditStats(balance: 25, updated: 1000, today: 0, week: 10, astra_tokens: nil)
+        sample.q_updated = 1000
+        sample.rw = 2000
+        sample.p5 = nil
+        sample.pw = 99.9
+        guard sample.overviewCredits(now: 1000) == nil else { throw CheckFailure.mismatch("rounded quota") }
+        sample.pw = 100
+        guard sample.overviewCredits(now: 1000)?.balance == 25,
+              sample.overviewCredits(now: 1361) == nil else { throw CheckFailure.mismatch("weekly exhaustion") }
+        sample.pw_stale = true
+        guard sample.overviewCredits(now: 1000) == nil else { throw CheckFailure.mismatch("stale weekly") }
+        sample.pw = 0
+        sample.p5 = 100
+        sample.r5 = 1200
+        guard sample.overviewCredits(now: 1199) != nil,
+              sample.overviewCredits(now: 1200) == nil else { throw CheckFailure.mismatch("5h reset") }
+        sample.r5 = nil
+        guard sample.overviewCredits(now: 1000) == nil else { throw CheckFailure.mismatch("missing deadline") }
         codex.ranges.today.cost = 1.25
         codex.ranges.today.sessions = 2
         codex.reserveRanges?.today.cost = 0.75

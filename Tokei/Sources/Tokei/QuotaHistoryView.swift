@@ -43,6 +43,7 @@ struct QuotaHistoryView: View {
 
     @ObservedObject var history: QuotaHistoryStore
     let onLoad: () -> Void
+    var codexCredits: CodexCreditStats? = nil
     var cyclesOnly = false
     var renderChart = true
     @State private var expandedEvents = false
@@ -54,6 +55,7 @@ struct QuotaHistoryView: View {
     @AppStorage("quotaHistoryTool") private var tool: QuotaHistoryTool = .codex
     @State private var span: QuotaHistorySpan = .day
     @State private var cycleTool: String?
+    @State private var showEmptyShortWeeks = false
     @State private var expandedCycleHistory: Set<String> = []
 
     /// 有周期数据的工具,固定顺序 —— 免得刷新一次卡片就换个位置。
@@ -237,6 +239,13 @@ struct QuotaHistoryView: View {
     private var cycleSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             cycleHeader
+            if let stats = codexCredits, cycleTool == nil || visibleCycleTools.contains("codex") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L("Codex 积分")).font(.system(size: Theme.fontSize(12), weight: .semibold))
+                        .foregroundStyle(Theme.tPrimary)
+                    CodexCreditRow(stats: stats)
+                }
+            }
             if detail.payload == nil {
                 Card(tint: Theme.codex) { cyclePlaceholder(L("正在读取额度周期…")) }
             } else if visibleCycleTools.isEmpty {
@@ -442,10 +451,11 @@ struct QuotaHistoryView: View {
         let peak = max(cycles.map(\.tokens).max() ?? 1, 1)
         let uneven = cycles.contains { !$0.isMonthly && $0.durationDays < 6.5 }
         let expanded = expandedCycleHistory.contains(tool)
-        let visibleCycles = expanded
-            ? cycles
-            : Array(cycles.prefix(Self.collapsedCycleLimit))
-        let hiddenCount = max(0, cycles.count - Self.collapsedCycleLimit)
+        let regular = cycles.filter { !$0.isEmptyShortWeek }
+        let emptyCount = cycles.count - regular.count
+        let listed = showEmptyShortWeeks ? cycles : regular
+        let visibleCycles = expanded ? listed : Array(listed.prefix(Self.collapsedCycleLimit))
+        let hiddenCount = max(0, listed.count - Self.collapsedCycleLimit)
         return VStack(alignment: .leading, spacing: 6) {
             Text(compactTitle ? L("过去几个周期") : L("%@ 过去几个周期", cycleName(tool)))
                 .font(.system(size: Theme.fontSize(11), weight: .semibold))
@@ -502,6 +512,18 @@ struct QuotaHistoryView: View {
                     .fixedSize()
                     .frame(minWidth: 52, alignment: .trailing)
                 }
+            }
+            if emptyCount > 0 {
+                Button {
+                    showEmptyShortWeeks.toggle()
+                    if showEmptyShortWeeks { expandedCycleHistory.insert(tool) }
+                } label: {
+                    Label(showEmptyShortWeeks ? L("隐藏无消耗的短周期") : L("显示 %@ 个无消耗的短周期", emptyCount),
+                          systemImage: showEmptyShortWeeks ? "eye.slash" : "eye")
+                }
+                .font(.system(size: Theme.fontSize(9.5), weight: .semibold))
+                .foregroundStyle(cycleTint(tool))
+                .buttonStyle(.plain)
             }
             if hiddenCount > 0 {
                 Button {

@@ -4909,7 +4909,7 @@ def _codex_session_cwd(path, max_lines=8, max_line_bytes=128 * 1024):
     return None
 
 
-def _codex_session_meta(path, max_lines=20, max_line_bytes=2 * 1024 * 1024):
+def _codex_session_meta(path, max_lines=20, max_line_bytes=2 * 1024 * 1024, *, owner=None):
     try:
         with _open_codex_rollout(path) as fh:
             for _ in range(max_lines):
@@ -4925,6 +4925,8 @@ def _codex_session_meta(path, max_lines=20, max_line_bytes=2 * 1024 * 1024):
                 if o.get("type") != "session_meta":
                     continue
                 meta = o.get("payload") or {}
+                if owner is not None and meta.get("creator_account_id"):
+                    owner["key"] = hashlib.sha256(str(meta["creator_account_id"]).encode()).hexdigest()
                 parent_id = meta.get("forked_from_id") or meta.get("parent_thread_id")
                 if not parent_id:
                     source = meta.get("source") or {}
@@ -5104,6 +5106,21 @@ def _codex_week_slot(limits):
     return None, None
 
 
+def _codex_record_week_peak(peaks, limits, timestamp):
+    # Keep the earliest high reading for each deadline, not the time of a later replay.
+    _, slot = _codex_week_slot(limits)
+    if not slot or not slot["used_percent"]:
+        return
+    reset = int(slot["resets_at"])
+    if not reset - 7 * 86400 <= timestamp < reset:
+        return
+    key = str(reset)
+    used = slot["used_percent"]
+    previous = peaks.get(key)
+    if not previous or used > previous[1] or (used == previous[1] and timestamp < previous[0]):
+        peaks[key] = [timestamp, used]
+
+
 def _codex_same_week_reading(left, right):
     _, a = _codex_week_slot(left)
     _, b = _codex_week_slot(right)
@@ -5149,6 +5166,129 @@ def _codex_resolve_week(entry, entries, live, at):
     return {**limits, name: best}, int(observed)
 
 
+def _astra_credit_capacity(days, today, balance):
+    """Local calendar days, including today. Model inputs exclude cache reads.
+    Empirical GPT-6.3 Astra credits per million, independent of API prices.
+    """
+    tokens = units = 0
+    for offset in range(7):
+        day = days.get((today - timedelta(days=offset)).isoformat(), {})
+        for name, row in (day.get("models") or {}).items():
+            if name not in ("openai/gpt-6.3-astra", "gpt-6.3-astra"):
+                continue
+            counts = [row.get(k, 0) for k in ("in", "cr", "out")]
+            if not all(type(n) is int and n >= 0 for n in counts):
+                continue
+            inp, cached, out = counts
+            tokens += inp + cached + out
+            units += 200 * inp + 10 * cached + 1000 * out
+    if not units:
+        return None
+    estimate = balance * 1_000_000 * tokens / units
+    return int(estimate) if 0 <= estimate < 2**63 else None
+
+
+class _CodexCredits:
+    """Account-specific daily endpoints. Repeated and out-of-order samples
+    cannot accumulate charges. Keep only the first and last reading per day.
+    """
+    def __init__(self, cache, today, key):
+        self.cache = cache
+        self.today = today
+        self.key = key
+        self.backfill_budget = 0.6
+        self.pending = False
+        self.start = (today - timedelta(days=7)).isoformat()
+        self.history = {day: pair[:] for day, pair in
+                        cache.get("_codex_credits", {}).get(key, {}).items()
+                        if self.start <= day <= today.isoformat()}
+
+    def observe(self, limits, timestamp):
+        credits = (limits or {}).get("credits")
+        if not isinstance(credits, dict) or credits.get("unlimited"):
+            return
+        raw = credits.get("balance")
+        if isinstance(raw, bool) or not timestamp:
+            return
+        try:
+            value = float(raw)
+            day = datetime.fromtimestamp(timestamp).date().isoformat()
+        except (ValueError, OverflowError, TypeError, OSError):
+            return
+        if not math.isfinite(value) or value < 0 or not self.start <= day <= self.today.isoformat():
+            return
+        point = [timestamp, value]
+        pair = self.history.setdefault(day, [point, point])
+        if timestamp < pair[0][0]:
+            pair[0] = point
+        if timestamp >= pair[1][0]:
+            pair[1] = point
+        return day
+
+    def backfill(self, path, entry):
+        # The old cache already has the final reading. Stop at the first
+        # reading on that day, avoiding a full scan of single-day sessions.
+        if "credit_owner" not in entry:
+            owner = {}
+            _codex_session_meta(path, owner=owner)
+            entry["credit_owner"] = owner.get("key")
+            self.cache["_dirty"] = True
+        if entry["credit_owner"] != self.key:
+            return
+        last = self.observe(entry.get("limits"), _iso_to_epoch(entry.get("limits_ts")))
+        if not last:
+            return
+        if self.backfill_budget <= 0:
+            self.pending = True
+            return
+        started = _time.monotonic()
+        try:
+            for record in _iter_codex_token_lines(path):
+                if b'"credits"' not in record:
+                    continue
+                try:
+                    obj = json.loads(record)
+                except ValueError:
+                    continue
+                limits = (obj.get("payload") or {}).get("rate_limits") or {}
+                if limits.get("limit_id") == "codex":
+                    if self.observe(limits, _iso_to_epoch(obj.get("timestamp"))) == last:
+                        break
+            entry["credit_scanned"] = True
+            self.cache["_dirty"] = True
+        except OSError:
+            pass
+        finally:
+            self.backfill_budget -= _time.monotonic() - started
+
+    def summary(self, days):
+        if not self.history:
+            return None
+        accounts = self.cache.setdefault("_codex_credits", {})
+        if accounts.get(self.key) != self.history:
+            accounts[self.key] = self.history
+            self.cache["_dirty"] = True
+        dates = sorted(self.history)
+        latest = dates[-1]
+        timestamp, balance = self.history[latest][1]
+        if latest == self.start:
+            return None
+
+        def net(begin):
+            if self.pending or latest < begin:
+                return None
+            prior = [d for d in dates if d < begin]
+            first = self.history[prior[-1]][1] if prior else self.history[dates[0]][0]
+            if first[0] >= timestamp:
+                return None
+            return round(max(0, first[1] - balance), 8)
+
+        return {"balance": balance, "updated": int(timestamp),
+                "today": net(self.today.isoformat()),
+                "week": net((self.today - timedelta(days=6)).isoformat()),
+                "astra_tokens": _astra_credit_capacity(days, self.today, balance)}
+
+
 def scan_codex(bounds, cache, local_only=False):
     ledger_touch("codex")
     fc = cache.setdefault("codex", {})
@@ -5179,6 +5319,9 @@ def scan_codex(bounds, cache, local_only=False):
     month_d = bounds["month"].date()
     year_d = bounds["year"].date()
 
+    auth = _codex_auth_context(_load_json(CODEX_AUTH, {}))
+    account = auth.get("account_key")
+    credits = _CodexCredits(cache, today_d, account) if account else None
     cur_file, cur_mtime = None, -1.0
     stale = set(fc.keys())
     dedupe_paths = set()
@@ -5203,6 +5346,9 @@ def scan_codex(bounds, cache, local_only=False):
             cur_file = f
         sig = f"{st.st_mtime_ns}:{size}"
         entry = fc.get(f)
+        if (credits and entry and not entry.get("credit_scanned")
+                and mtime >= bounds["today"].timestamp() - 8 * 86400):
+            credits.backfill(f, entry)
         previous_event_cache_size = (
             entry.get("event_cache_size") if isinstance(entry, dict) else None
         )
@@ -5231,7 +5377,9 @@ def scan_codex(bounds, cache, local_only=False):
 
             if append_from is None:
                 events = []
-                session_id, forked_from_id, history_base = _codex_session_meta(f)
+                owner = {}
+                session_id, forked_from_id, history_base = _codex_session_meta(f, owner=owner)
+                credit_owner = owner.get("key")
                 file_limits = None; file_limits_ts = None; file_plan = None
                 week_since = None
                 file_g_limits = None; file_g_ts = None; file_g_plan = None
@@ -5251,6 +5399,7 @@ def scan_codex(bounds, cache, local_only=False):
                 # 老缓存没有这个键时保持「未知」，由 _codex_page_key 按需补读。
                 history_base = entry.get("history_base", _CODEX_UNKNOWN)
                 file_limits = entry.get("limits"); file_limits_ts = entry.get("limits_ts")
+                credit_owner = entry.get("credit_owner")
                 week_since = entry.get("week_since") or file_limits_ts
                 file_plan = entry.get("plan")
                 file_g_limits = entry.get("g_limits"); file_g_ts = entry.get("g_ts")
@@ -5266,6 +5415,7 @@ def scan_codex(bounds, cache, local_only=False):
                 perf_trigger, perf_first = (list(entry.get("perf_state") or []) + [None, None])[:2]
                 parse_start = append_from
 
+            week_peaks = dict(entry.get("week_peaks", {})) if append_from is not None else {}
             try:
                 for record_kind, record in _iter_codex_usage_records(
                         f, start_offset=parse_start, end_offset=complete_offset):
@@ -5364,6 +5514,10 @@ def scan_codex(bounds, cache, local_only=False):
                                     dedupe_paths.add(f)
                     rl = (o.get("payload") or {}).get("rate_limits")
                     if ts and rl:
+                        if rl.get("limit_id") == "codex":
+                            if credits and credit_owner == account:
+                                credits.observe(rl, ts.timestamp())
+                            _codex_record_week_peak(week_peaks, rl, int(ts.timestamp()))
                         ts_iso = ts.isoformat()
                         if file_g_ts is None or ts_iso > file_g_ts:
                             file_g_ts = ts_iso
@@ -5457,7 +5611,9 @@ def scan_codex(bounds, cache, local_only=False):
                 "deduped_days": deduped_days,
                 "session_id": session_id, "forked_from_id": forked_from_id,
                 "limits": file_limits, "limits_ts": file_limits_ts, "plan": file_plan,
-                "week_since": week_since,
+                "week_since": week_since, "credit_owner": credit_owner, "week_peaks": week_peaks,
+                "credit_scanned": (bool(credits and credit_owner == account)
+                                   if append_from is None else entry.get("credit_scanned", False)),
                 "g_limits": file_g_limits, "g_ts": file_g_ts, "g_plan": file_g_plan,
                 "reserve_limits": file_r_limits, "reserve_limits_ts": file_r_ts,
                 "last_total": file_last_total, "prev_total_key": prev_total_key,
@@ -5690,9 +5846,15 @@ def scan_codex(bounds, cache, local_only=False):
     # For third-party providers the official OpenAI quota is not meaningful,
     # and stale limits from older sessions must not be shown.
     if _codex_is_custom_provider():
+        credits = None
         latest_limits = None
         reserve_limits = None
         plan_type = None
+
+    if credits and live:
+        credits.observe(live[0], live[2])
+        if isinstance(live[0].get("credits"), dict) and live[0]["credits"].get("unlimited"):
+            credits = None
 
     cur_total = None
     if cur_file:
@@ -5722,6 +5884,7 @@ def scan_codex(bounds, cache, local_only=False):
         "ranges": B,
         "reserve_ranges": RB,
         "reserve_quota": reserve_quota,
+        "credit_stats": credits.summary(merged_days) if credits else None,
         "cur_total": cur_total,
         "limits": latest_limits,
         "plan": plan_type,
@@ -17826,6 +17989,7 @@ def compute(local_only=False):
             "ranges": xranges,
             "reserve_ranges": xreserveranges,
             "reserve_quota": cx.get("reserve_quota"),
+            "credit_stats": cx.get("credit_stats"),
             "p5": p5, "pw": pw, "r5": r5, "rw": rw,
             "q_updated": cx.get("limits_updated"),
             "p5_stale": quota["p5_stale"], "pw_stale": quota["pw_stale"],
@@ -18119,6 +18283,9 @@ def _sync_safe_usage_payload(payload):
             tool = dict(tool)
             tool.pop("quota", None)
             snapshot[key] = tool
+    if isinstance(snapshot.get("codex"), dict):
+        snapshot["codex"] = dict(snapshot["codex"])
+        snapshot["codex"].pop("credit_stats", None)
     kimi = snapshot.get("kimicode")
     if isinstance(kimi, dict):
         kimi = dict(kimi)
@@ -21147,16 +21314,58 @@ def _quota_cycle_observations(rows):
     return sorted(kept, key=lambda r: int(r.get("reset", 0)))
 
 
-def _codex_idle_drift(rows, start, stop):
+def _codex_idle_drift(rows, start, stop, *, verify_history=False):
     """满额空闲时，Codex 的七天倒计时会随每次查询一起后移。"""
     week = _QUOTA_WEEK_HOURS * 3600
     trail = sorted((r for r in rows if r.get("window", "week") == "week"
                     and start + week <= r["reset"] <= stop + week), key=lambda r: r["reset"])
-    # 至少两次中间观测。缺记录、出现消耗或停采过久都保留分界。
-    return (len(trail) >= 4 and all(r.get("max_used") == 0 for r in trail[:-1])
-            and all(abs(r.get("first_seen", 0) + week - r["reset"]) <= _QUOTA_ANCHOR_JITTER
-                    for r in trail)
-            and all(b["reset"] - a["reset"] <= 20 * 60 for a, b in zip(trail, trail[1:])))
+    # Never join two isolated resets. Only the first and final anchors may
+    # be confirmed, and each intermediate deadline must track wall time.
+    if (len(trail) < 4 or trail[0]["reset"] != start + week or trail[-1]["reset"] != stop + week
+            or any(r.get("max_used") != 0 or r.get("confirmed_reset") for r in trail[1:-1])
+            or any(abs(r.get("first_seen", 0) + week - r["reset"]) > _QUOTA_ANCHOR_JITTER
+                   for r in trail[:-1])):
+        return False
+    gap = max(b["reset"] - a["reset"] for a, b in zip(trail, trail[1:]))
+    last_delay = trail[-1].get("first_seen", 0) - stop
+    if trail[0].get("max_used") == 0 and gap <= 20 * 60:
+        return abs(last_delay) <= _QUOTA_ANCHOR_JITTER
+    # Old caches sometimes attached 1% to the initial full anchor *after*
+    # the next window started. Require independent evidence of continuous
+    # full balance, not just a small percentage or zero local tokens.
+    if (not verify_history or gap > 21 * 60 or trail[0].get("max_used") != 1
+            or trail[0].get("last_seen", 0) <= stop or not 0 <= last_delay <= 21 * 60):
+        return False
+    archive = _load_json(os.path.join(os.path.dirname(_QUOTA_HISTORY_FILE),
+                                      "quota_history_archive.json"), [])
+    # A local repair can retain just the verified full readings after the
+    # rolling archive expires. New conflicting evidence still vetoes a join.
+    evidence = trail[0].get("idle_full_readings", [])
+    times = set()
+    full_at_end = False
+    points = _load_quota_history_points() + (archive if isinstance(archive, list) else [])
+    if isinstance(evidence, list):
+        points.extend(evidence)
+    for point in points:
+        if not isinstance(point, dict) or "codexWeekRemaining" not in point:
+            continue
+        ts = point.get("codexReadingAt", point.get("timestamp"))
+        if type(ts) not in (int, float) or not start <= ts <= stop + last_delay:
+            continue
+        deadline = point.get("codexWeekResetAt")
+        if ts >= stop:
+            if point["codexWeekRemaining"] != 100:
+                return False
+            if deadline == stop + week:
+                full_at_end = True
+            continue
+        if (point["codexWeekRemaining"] != 100 or type(deadline) not in (int, float)
+                or not abs(deadline - ts - week) <= 2):
+            return False
+        times.add(ts)
+    stamps = [start, *sorted(times), stop]
+    return (full_at_end and len(times) >= 4
+            and all(b - a <= 21 * 60 for a, b in zip(stamps, stamps[1:])))
 
 
 def _quota_anchor_cycles(anchors, tool, limit, now, *, combine_idle=True):
@@ -21229,10 +21438,10 @@ def _load_quota_history_points():
     return []
 
 
-def _reconcile_quota_anchor_peaks(anchors, boundaries, now):
+def _reconcile_quota_anchor_peaks(anchors, boundaries, now, log_peaks=()):
     """用已有分钟快照补齐漏采的历史峰值，只抬高已知周期，不推测缺失读数。"""
     points = _load_quota_history_points()
-    if not points:
+    if not points and not log_peaks:
         return False
     span = _QUOTA_WEEK_HOURS * 3600
     fields = {"claude": "claudeWeekRemaining", "codex": "codexWeekRemaining"}
@@ -21249,6 +21458,10 @@ def _reconcile_quota_anchor_peaks(anchors, boundaries, now):
                 continue
             # 旧会话的记录时间可能落在新周期内，周期归属仍由它自己的 reset 决定。
             sample_reset = point.get("codexWeekResetAt") if tool == "codex" else None
+            if tool == "codex":
+                reading = point.get("codexReadingAt")
+                if type(reading) in (int, float) and math.isfinite(reading) and reading > 0:
+                    timestamp = reading
             samples.append((timestamp, 100 - remaining, sample_reset))
         for start, end, _used, _current, window in _quota_anchor_cycles(
                 boundaries, tool, _QUOTA_CYCLE_HISTORY, now, combine_idle=False):
@@ -21268,7 +21481,16 @@ def _reconcile_quota_anchor_peaks(anchors, boundaries, now):
             observed = [(timestamp, used) for timestamp, used, sample_reset in samples
                         if observed_start <= timestamp < min(end, now + 1)
                         and (type(sample_reset) not in (int, float)
-                             or sample_reset >= reset - _QUOTA_ANCHOR_CORRECTION)]
+                             or abs(sample_reset - reset) <= _QUOTA_ANCHOR_JITTER)]
+            if tool == "codex":
+                # A request may predate the first poll. Require a matching
+                # deadline AND membership in the actual (possibly short) cycle.
+                observed.extend((ts, value) for ts, value, deadline in log_peaks
+                                if start <= ts < min(end, now + 1)
+                                and abs(deadline - reset) <= _QUOTA_ANCHOR_JITTER
+                                and not any(abs(row["reset"] - deadline) < abs(reset - deadline)
+                                            for row in boundaries[tool])
+                                and 0 < value <= 100)
             if not observed:
                 continue
             peak = max(used for _timestamp, used in observed)
@@ -21280,7 +21502,7 @@ def _reconcile_quota_anchor_peaks(anchors, boundaries, now):
 
 
 @_with_quota_anchor_lock
-def _quota_cycle_specs(payload, devices, peer_anchors, now, corrections=None):
+def _quota_cycle_specs(payload, devices, peer_anchors, now, corrections=None, log_peaks=()):
     """→ (能切出周期的工具, 一条锚点都没有的工具, 锚点表)，顺便把这次读到的锚点落盘。
 
     额度是账号级的:本机读不到就用同步过来的(Grok 只在 Air 上登录就属于这种),
@@ -21301,7 +21523,7 @@ def _quota_cycle_specs(payload, devices, peer_anchors, now, corrections=None):
     boundaries = {tool: [dict(row) for row in rows] for tool, rows in anchors.items()}
     for incoming in peer_anchors:
         _merge_quota_anchors(boundaries, incoming)
-    dirty |= _reconcile_quota_anchor_peaks(anchors, boundaries, now)
+    dirty |= _reconcile_quota_anchor_peaks(anchors, boundaries, now, log_peaks)
     if dirty:
         _save_quota_anchors(anchors)
     for incoming in peer_anchors:
@@ -21347,12 +21569,15 @@ def build_quota_detail():
     now = int(datetime.now().timestamp())
     devices, peer_anchors = _quota_device_ledgers()
     corrections = {}
-    charted, missing, anchors = _quota_cycle_specs(payload, devices, peer_anchors, now, corrections)
+    log_peaks = [(ts, value, int(deadline)) for entry in (cache.get("codex") or {}).values()
+                 if entry.get("canonical")
+                 for deadline, (ts, value) in entry.get("week_peaks", {}).items()]
+    charted, missing, anchors = _quota_cycle_specs(payload, devices, peer_anchors, now, corrections, log_peaks)
 
     planned = []
     for tool in charted:
         for start, end, used, current, window in _quota_anchor_cycles(
-                anchors, tool, _QUOTA_CYCLE_HISTORY, now):
+                anchors, tool, _QUOTA_CYCLE_HISTORY, now, combine_idle=False):
             planned.append((tool, start, end, used, current, window))
 
     codex_spans = [(s, e) for tool, s, e, _u, _c, _w in planned if tool == "codex"]
@@ -21370,6 +21595,14 @@ def build_quota_detail():
         if current:
             reading = _quota_current_reading(payload, devices, tool, end, window, now, corrections)
             used = reading[0] if reading else None
+        # Only collapse after checking token evidence across all devices.
+        if (tool == "codex" and not current and window == "week" and used in (0, 1)
+                and tokens == 0 and cycles and cycles[-1]["tool"] == tool
+                and cycles[-1]["start"] == end and cycles[-1]["window"] == window
+                and not any(start <= ts < end and value > 0 for ts, value, _ in log_peaks)
+                and _codex_idle_drift(anchors[tool], start, end, verify_history=True)):
+            cycles[-1]["start"] = start
+            continue
         cycles.append({
             "tool": tool,
             "window": window,

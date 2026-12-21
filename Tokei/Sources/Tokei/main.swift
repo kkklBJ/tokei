@@ -948,7 +948,13 @@ if let idx = CommandLine.arguments.firstIndex(of: "--mode"),
         "cards": .cards, "settings": .settings, "dashboard": .dashboard,
         "quota": .quotaHistory, "projects": .projects,
     ]
-    PanelView.initialMode = modes[CommandLine.arguments[idx + 1]] ?? .cards
+    let mode = CommandLine.arguments[idx + 1]
+    if Shot.isOffline && mode == "cycles" {
+        PanelView.initialMode = .quotaHistory
+        PanelView.initialInsight = .cycles
+    } else {
+        PanelView.initialMode = modes[mode] ?? .cards
+    }
 }
 
 // 只读 fixture 只能用于卡片/额度离屏截图，不进入常规应用启动路径。

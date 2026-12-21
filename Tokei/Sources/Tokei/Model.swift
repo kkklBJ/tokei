@@ -329,7 +329,16 @@ struct CodexRanges: Codable {
     }
 }
 
+struct CodexCreditStats: Codable {
+    let balance: Double
+    let updated: Int
+    let today: Double?
+    let week: Double?
+    let astra_tokens: Int?
+}
+
 struct CodexStat: Codable {
+    var creditStats: CodexCreditStats?
     var ranges: CodexRanges
     var reserveRanges: CodexRanges?
     var reserveQuota: CodexReserveQuota?
@@ -342,6 +351,15 @@ struct CodexStat: Codable {
     var pw_stale: Bool?
     var plan: String?
     var reset_cards: CodexResetCards?
+
+    /// Either subscription limit can block usage. A reset invalidates the old reading.
+    func overviewCredits(now: Int = Int(Date().timeIntervalSince1970)) -> CodexCreditStats? {
+        guard let stamp = q_updated, stamp <= now, stamp >= now - 360 else { return nil }
+        func exhausted(_ used: Double?, _ reset: Int?, _ stale: Bool?) -> Bool {
+            used == 100 && stale != true && (reset ?? 0) > now
+        }
+        return exhausted(p5, r5, p5_stale) || exhausted(pw, rw, pw_stale) ? creditStats : nil
+    }
 
     /// Keep the two source ranges separate for quota calculations and drill-down.
     var todayOverview: CodexRange {
@@ -363,13 +381,14 @@ struct CodexStat: Codable {
     }
 
     var hasQuotaData: Bool {
-        p5 != nil || pw != nil || reserveQuota != nil || (reset_cards?.count ?? 0) > 0
+        creditStats != nil || p5 != nil || pw != nil || reserveQuota != nil || (reset_cards?.count ?? 0) > 0
     }
 
     enum CodingKeys: String, CodingKey {
         case ranges
         case reserveRanges = "reserve_ranges"
         case reserveQuota = "reserve_quota"
+        case creditStats = "credit_stats"
         case p5, pw, r5, rw, q_updated, p5_stale, pw_stale, plan, reset_cards
     }
 }

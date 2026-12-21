@@ -460,3 +460,45 @@ struct TodayCapacity: View {
         .help(L("本周期 Token ÷ 已用比例。按当前模型与缓存结构估算，实际可用量会变化。"))
     }
 }
+
+
+struct CodexCreditRow: View {
+    let stats: CodexCreditStats
+
+    private func amount(_ value: Double?) -> String {
+        guard let value else { return "—" }
+        if value > 0 && value < 0.01 { return "<0.01" }
+        return value.formatted(.number.precision(.fractionLength(0...2)))
+    }
+
+    private func metric(_ label: String, _ value: String, tint: Color = Theme.tPrimary) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(.system(size: Theme.fontSize(10))).foregroundStyle(Theme.tSecondary)
+            Text(value).font(.system(size: Theme.fontSize(13), weight: .semibold))
+                .monospacedDigit().foregroundStyle(tint)
+        }
+        .lineLimit(1).minimumScaleFactor(0.7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    var body: some View {
+        let readAt = Date(timeIntervalSince1970: TimeInterval(stats.updated))
+        let stale = Date().timeIntervalSince(readAt) > 3600
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                metric(L("积分余额"), amount(stats.balance), tint: Theme.codex)
+                metric(L("今日净消耗"), amount(stats.today))
+                metric(L("近 7 天净消耗"), amount(stats.week))
+                metric(L("6.3 Astra 预估"), stats.astra_tokens.map { "≈ " + Fmt.human($0) + " Token" } ?? "—",
+                       tint: Theme.codex)
+            }
+            if stale {
+                Text(L("积分读数更新于 %@", readAt.formatted(date: .abbreviated, time: .shortened)))
+                    .font(.system(size: Theme.fontSize(10))).foregroundStyle(Theme.tTertiary)
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(Theme.codex.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
+        .help(L("按账户余额净下降统计，充值会抵消消耗。按本机近 7 天 GPT-6.3 Astra 的输入、缓存读取和输出比例估算剩余积分可用的 Token，含今天。样本不足时显示横线。"))
+    }
+}
